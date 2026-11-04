@@ -1,0 +1,180 @@
+"""HTTP 服务：管理 API + 静态 UI + 代理监听。"""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+from typing import Any
+
+from aiohttp import web
+
+from .config import ConfigError, ConfigStore
+from .proxy import make_proxy_app
+from .runtime import Runtime
+
+
+class ProxyHost:
+    def __init__(self, runtime: Runtime):
+        self.runtime = runtime
+        self.items: dict[str, dict[str, Any]] = {}
+
+    async def apply(self) -> None:
+        cfg = self.runtime.store.data
+        wanted = {
+            service["id"]: (service["listen"]["host"], int(service["listen"]["port"]))
+            for service in cfg["services"]
+            if service.get("enabled", True)
+        }
+
+        for sid, item in list(self.items.items()):
+            if wanted.get(sid) != item["addr"]:
+                await self._stop(sid)
+
+        for sid, addr in wanted.items():
+            if sid in self.items:
+                continue
+            service = self.runtime.store.service(sid) or {}
+            app = make_proxy_app(self.runtime, sid)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            site = web.TCPSite(runner, addr[0], addr[1])
+            try:
+                await site.start()
+            except OSError as exc:
+                await runner.cleanup()
+                self.runtime.log("ERROR", sid, f"代理监听 {addr[0]}:{addr[1]} 失败: {exc}")
+                continue
+            self.items[sid] = {"addr": addr, "site": site, "runner": runner}
+            self.runtime.log(
+                "INFO",
+                sid,
+                f"代理监听 {addr[0]}:{addr[1]} → {service.get('backend')}",
+            )
+
+    async def _stop(self, sid: str) -> None:
+        item = self.items.pop(sid, None)
+        if not item:
+            return
+        try:
+            await item["site"].stop()
+            await item["runner"].cleanup()
+        except Exception as exc:  # noqa: BLE001
+            self.runtime.log("WARN", sid, f"停止代理失败: {exc!r}")
+
+    async def stop(self) -> None:
+        for sid in list(self.items):
+            await self._stop(sid)
+
+
+def make_api_app(runtime: Runtime) -> web.Application:
+    app = web.Application()
+
+    async def state(_: web.Request) -> web.Response:
+        return web.json_response(runtime.state())
+
+    async def get_config(_: web.Request) -> web.Response:
+        return web.json_response(runtime.store.data)
+
+    async def put_config(request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+        try:
+            saved = await runtime.save_config(data)
+        except ConfigError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return web.json_response({"error": f"写入失败: {exc}"}, status=500)
+        return web.json_response(saved)
+
+    async def test_service(request: web.Request) -> web.Response:
+        return web.json_response(await runtime.test_service(request.match_info["sid"]))
+
+    async def start_service(request: web.Request) -> web.Response:
+        return web.json_response(await runtime.start_service(request.match_info["sid"]))
+
+    async def preview(request: web.Request) -> web.Response:
+        return web.json_response(runtime.preview_release(request.match_info["sid"]))
+
+    async def release(request: web.Request) -> web.Response:
+        raw = request.query.get("force")
+        force = True if raw == "1" else False if raw == "0" else None
+        result = await runtime.lease.release_now(request.match_info["sid"], force=force)
+        return web.json_response(result)
+
+    async def switch(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+        target = body.get("target")
+        if not target:
+            return web.json_response({"error": "缺少 target"}, status=400)
+        started = asyncio.get_event_loop().time()
+        ok = await runtime.lease.switch_to(target)
+        duration_ms = int((asyncio.get_event_loop().time() - started) * 1000)
+        return web.json_response({"ok": ok, "durationMs": duration_ms})
+
+    async def logs(_: web.Request) -> web.Response:
+        return web.json_response(runtime.events.snapshot())
+
+    app.router.add_get("/api/state", state)
+    app.router.add_get("/api/config", get_config)
+    app.router.add_put("/api/config", put_config)
+    app.router.add_post("/api/services/{sid}/test", test_service)
+    app.router.add_post("/api/services/{sid}/start", start_service)
+    app.router.add_post("/api/services/{sid}/release/preview", preview)
+    app.router.add_post("/api/services/{sid}/release", release)
+    app.router.add_post("/api/lease/switch", switch)
+    app.router.add_get("/api/logs", logs)
+    return app
+
+
+def make_ui_app(runtime: Runtime, dist: pathlib.Path) -> web.Application:
+    app = make_api_app(runtime)
+    index = dist / "index.html"
+
+    if (dist / "assets").exists():
+        app.router.add_static("/assets/", dist / "assets", follow_symlinks=False)
+
+    async def spa(request: web.Request) -> web.StreamResponse:
+        if request.path.startswith("/api/"):
+            return web.json_response({"error": "not found"}, status=404)
+        if not index.exists():
+            return web.Response(
+                text="frontend/dist 不存在，请先执行：cd frontend && VITE_API_MODE=http npm run build",
+                status=503,
+            )
+        response = web.FileResponse(index)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app.router.add_get("/{tail:.*}", spa)
+    return app
+
+
+async def serve() -> None:
+    store = ConfigStore()
+    runtime = Runtime(store)
+    await runtime.start()
+
+    dist = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    ui_app = make_ui_app(runtime, dist)
+    ui_runner = web.AppRunner(ui_app)
+    await ui_runner.setup()
+    ui_cfg = store.data["ui"]
+    ui_site = web.TCPSite(ui_runner, ui_cfg["host"], int(ui_cfg["port"]))
+    await ui_site.start()
+    runtime.log("INFO", "gateway", f"管理界面 http://{ui_cfg['host']}:{ui_cfg['port']}")
+
+    proxies = ProxyHost(runtime)
+    runtime.on_config_applied = proxies.apply
+    await proxies.apply()
+
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await proxies.stop()
+        await ui_runner.cleanup()
+        await runtime.stop()

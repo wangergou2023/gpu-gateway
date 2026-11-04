@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "ui": {
+    "host": "127.0.0.1",
+    "port": 9000,
+    "authToken": ""
+  },
+  "gpu": {
+    "devices": [
+      0,
+      1
+    ],
+    "freeBelowMiB": 2048,
+    "pollMs": 300
+  },
+  "lease": {
+    "idleReleaseSec": 120,
+    "maxWaitSec": 300,
+    "policy": "fifo",
+    "onReleaseFailure": "abort",
+    "starvationSec": 120
+  },
+  "services": [
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "enabled": true,
+      "adapter": "ollama",
+      "backend": "http://127.0.0.1:11434",
+      "listen": {
+        "host": "0.0.0.0",
+        "port": 11435
+      },
+      "health": {
+        "path": "/api/version",
+        "intervalSec": 5
+      },
+      "busy": {
+        "mode": "inflight",
+        "checks": []
+      },
+      "release": {
+        "mode": "builtin",
+        "timeoutSec": 30,
+        "retries": 2,
+        "verify": "vram",
+        "onBusy": "wait",
+        "busyTimeoutSec": 600
+      },
+      "wake": {
+        "command": "",
+        "readyPath": "/api/version",
+        "timeoutSec": 90
+      },
+      "lease": {
+        "idleReleaseSec": null,
+        "priority": "normal"
+      }
+    },
+    {
+      "id": "comfyui",
+      "name": "ComfyUI",
+      "enabled": true,
+      "adapter": "comfyui",
+      "backend": "http://127.0.0.1:8188",
+      "listen": {
+        "host": "0.0.0.0",
+        "port": 8189
+      },
+      "health": {
+        "path": "/system_stats",
+        "intervalSec": 5
+      },
+      "busy": {
+        "mode": "http",
+        "checks": [
+          {
+            "path": "/queue",
+            "pointer": "/queue_running",
+            "expect": "empty"
+          },
+          {
+            "path": "/queue",
+            "pointer": "/queue_pending",
+            "expect": "empty"
+          }
+        ]
+      },
+      "release": {
+        "mode": "builtin",
+        "timeoutSec": 30,
+        "retries": 2,
+        "verify": "vram",
+        "onBusy": "wait",
+        "busyTimeoutSec": 600
+      },
+      "wake": {
+        "command": "",
+        "readyPath": "/system_stats",
+        "timeoutSec": 90
+      },
+      "lease": {
+        "idleReleaseSec": null,
+        "priority": "normal"
+      }
+    }
+  ]
+}

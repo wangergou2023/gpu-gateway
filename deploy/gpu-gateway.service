@@ -1,0 +1,17 @@
+[Unit]
+Description=GPU Gateway (Ollama / ComfyUI mutex proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 把 YOUR_USER 换成实际用户名
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/gpu-gateway/backend
+Environment=GPU_GATEWAY_CONFIG=/home/YOUR_USER/.config/gpu-gateway/config.json
+ExecStart=/home/YOUR_USER/gpu-gateway/backend/.venv/bin/python /home/YOUR_USER/gpu-gateway/backend/run.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

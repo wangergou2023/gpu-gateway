@@ -1,0 +1,167 @@
+"""配置加载与持久化。"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+from typing import Any
+
+
+class ConfigError(ValueError):
+    pass
+
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "version": 1,
+    "ui": {"host": "127.0.0.1", "port": 9000, "authToken": ""},
+    "gpu": {"devices": [0, 1], "freeBelowMiB": 2048, "pollMs": 300},
+    "lease": {
+        "idleReleaseSec": 120,
+        "maxWaitSec": 300,
+        "policy": "fifo",
+        "onReleaseFailure": "abort",
+        "starvationSec": 120,
+    },
+    "services": [
+        {
+            "id": "ollama",
+            "name": "Ollama",
+            "enabled": True,
+            "adapter": "ollama",
+            "backend": "http://127.0.0.1:21434",
+            "listen": {"host": "0.0.0.0", "port": 11434},
+            "health": {"path": "/api/version", "intervalSec": 5},
+            "busy": {"mode": "inflight", "checks": []},
+            "release": {
+                "mode": "builtin",
+                "timeoutSec": 30,
+                "retries": 2,
+                "verify": "vram",
+                "onBusy": "wait",
+                "busyTimeoutSec": 600,
+            },
+            "wake": {
+                "command": "",
+                "cwd": "",
+                "env": {},
+                "readyPath": "/api/version",
+                "timeoutSec": 90,
+            },
+            "lease": {"idleReleaseSec": None, "priority": "normal"},
+        },
+        {
+            "id": "comfyui",
+            "name": "ComfyUI",
+            "enabled": True,
+            "adapter": "comfyui",
+            "backend": "http://127.0.0.1:18188",
+            "listen": {"host": "0.0.0.0", "port": 8188},
+            "health": {"path": "/system_stats", "intervalSec": 5},
+            "busy": {
+                "mode": "http",
+                "checks": [
+                    {"path": "/queue", "pointer": "/queue_running", "expect": "empty"},
+                    {"path": "/queue", "pointer": "/queue_pending", "expect": "empty"},
+                ],
+            },
+            "release": {
+                "mode": "builtin",
+                "timeoutSec": 30,
+                "retries": 2,
+                "verify": "vram",
+                "onBusy": "wait",
+                "busyTimeoutSec": 600,
+            },
+            "wake": {
+                "command": "",
+                "cwd": "",
+                "env": {},
+                "readyPath": "/system_stats",
+                "timeoutSec": 90,
+            },
+            "lease": {"idleReleaseSec": None, "priority": "normal"},
+        },
+    ],
+}
+
+
+def default_config_path() -> pathlib.Path:
+    raw = os.environ.get("GPU_GATEWAY_CONFIG", "~/.config/gpu-gateway/config.json")
+    return pathlib.Path(raw).expanduser()
+
+
+def _validate(cfg: dict[str, Any]) -> None:
+    for key in ("ui", "gpu", "lease", "services"):
+        if key not in cfg:
+            raise ConfigError(f"缺少字段: {key}")
+    if not isinstance(cfg["services"], list) or not cfg["services"]:
+        raise ConfigError("services 不能为空")
+
+    ids = set()
+    ports = {int(cfg["ui"]["port"])}
+    for service in cfg["services"]:
+        for key in ("id", "name", "backend", "listen", "health", "release", "busy"):
+            if key not in service:
+                raise ConfigError(f"服务缺少字段: {key}")
+        sid = str(service["id"])
+        if sid in ids:
+            raise ConfigError(f"服务 id 重复: {sid}")
+        ids.add(sid)
+        port = int(service["listen"]["port"])
+        if port < 1 or port > 65535:
+            raise ConfigError(f"{sid} 端口非法: {port}")
+        if port in ports:
+            raise ConfigError(f"端口冲突: {port}")
+        ports.add(port)
+        backend = str(service["backend"])
+        if not backend.startswith(("http://", "https://")):
+            raise ConfigError(f"{sid} 后端地址需以 http(s):// 开头")
+
+    if not cfg["gpu"].get("devices"):
+        raise ConfigError("至少选择一张显卡")
+
+
+class ConfigStore:
+    def __init__(self, path: pathlib.Path | str | None = None):
+        self.path = pathlib.Path(path) if path else default_config_path()
+        self.data = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        if not self.path.exists():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            data = json.loads(json.dumps(DEFAULT_CONFIG))
+            self._write(data)
+            return data
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConfigError(f"读取配置失败: {exc}") from exc
+        for service in data["services"]:
+            wake = service.setdefault("wake", {})
+            wake.setdefault("command", "")
+            wake.setdefault("cwd", "")
+            wake.setdefault("env", {})
+            wake.setdefault("readyPath", service.get("health", {}).get("path", "/"))
+            wake.setdefault("timeoutSec", 90)
+        _validate(data)
+        return data
+
+    def _write(self, data: dict[str, Any]) -> None:
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        os.replace(tmp, self.path)
+
+    def save(self, data: dict[str, Any]) -> dict[str, Any]:
+        _validate(data)
+        self._write(data)
+        self.data = data
+        return data
+
+    def service(self, sid: str) -> dict[str, Any] | None:
+        return next((s for s in self.data["services"] if s["id"] == sid), None)
+
+    def idle_seconds(self, sid: str) -> float:
+        service = self.service(sid)
+        override = (service or {}).get("lease", {}).get("idleReleaseSec")
+        return float(override if override is not None else self.data["lease"]["idleReleaseSec"])

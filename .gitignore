@@ -1,0 +1,20 @@
+# 依赖
+frontend/node_modules/
+backend/.venv/
+
+# 构建产物
+frontend/dist/
+
+# 运行时文件
+backend/.gateway.pid
+backend/.gateway.log
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.DS_Store
+*.swp
+*.local
+.env

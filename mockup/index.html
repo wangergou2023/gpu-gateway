@@ -1,0 +1,981 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>GPU Gateway · 原型</title>
+<style>
+  :root{
+    --bg:#0a0d13; --panel:#10141c; --panel-2:#151a24; --panel-3:#1a2130;
+    --line:#232b3a; --line-2:#1a212d;
+    --text:#e8eef8; --muted:#8b98ac; --dim:#5d6a7e;
+    --accent:#4c8dff; --accent-2:#8b5cf6;
+    --ok:#35d07f; --warn:#f0b429; --bad:#ff5c5c;
+    --radius:14px;
+    --mono:ui-monospace,SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(1100px 560px at 10% -12%,rgba(76,141,255,.10),transparent 62%),
+      radial-gradient(900px 520px at 102% 104%,rgba(139,92,246,.09),transparent 60%),
+      var(--bg);
+    color:var(--text);
+    font:14px/1.55 -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:rgba(76,141,255,.3)}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:#232b3a;border-radius:99px;border:2px solid var(--bg)}
+  code,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+  /* ---------- shell ---------- */
+  .app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+  .sidebar{
+    position:sticky;top:0;height:100vh;padding:20px 14px 16px;
+    border-right:1px solid var(--line-2);
+    background:linear-gradient(180deg,#0c1018,#090b11 60%);
+    display:flex;flex-direction:column;gap:22px;
+  }
+  .brand{display:flex;gap:11px;align-items:center;padding:2px 8px}
+  .logo{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;
+    background:linear-gradient(140deg,#4c8dff,#8b5cf6);
+    box-shadow:0 8px 22px rgba(76,141,255,.32),inset 0 1px 0 rgba(255,255,255,.25)}
+  .logo svg{width:20px;height:20px;stroke:#fff;stroke-width:1.7;fill:none}
+  .brand-name{font-weight:650;letter-spacing:.2px;font-size:14.5px}
+  .brand-sub{font-size:11px;color:var(--dim);margin-top:1px}
+  .nav{display:flex;flex-direction:column;gap:3px}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:9px;
+    color:var(--muted);font-size:13.5px;cursor:pointer;border:1px solid transparent;user-select:none}
+  .nav-item svg{width:17px;height:17px;stroke:currentColor;stroke-width:1.8;fill:none;flex:none}
+  .nav-item:hover{background:#121722;color:var(--text)}
+  .nav-item.active{
+    color:#dce8ff;border-color:rgba(76,141,255,.24);
+    background:linear-gradient(90deg,rgba(76,141,255,.17),rgba(76,141,255,.03));
+  }
+  .nav-label{font-size:10.5px;letter-spacing:.1em;color:var(--dim);padding:0 12px;text-transform:uppercase}
+  .side-foot{margin-top:auto;display:flex;flex-direction:column;gap:10px}
+  .side-card{border:1px solid var(--line);border-radius:11px;background:#0d1119;padding:11px 12px}
+  .side-line{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+  .side-line + .side-line{margin-top:6px}
+  .side-val{color:var(--text);font-family:var(--mono);font-size:11px}
+
+  .main{min-width:0;display:flex;flex-direction:column}
+  .topbar{height:64px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 30px;border-bottom:1px solid var(--line-2);position:sticky;top:0;z-index:20;
+    background:rgba(10,13,19,.8);backdrop-filter:blur(12px)}
+  .topbar h1{font-size:16px;font-weight:640;margin:0;letter-spacing:.2px}
+  .topbar .sub{font-size:11.5px;color:var(--dim);margin-top:1px}
+  .topbar-right{display:flex;align-items:center;gap:10px}
+  .clock{font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .live{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;color:#9fe8bf;
+    border:1px solid rgba(53,208,127,.22);background:rgba(53,208,127,.08);padding:4px 10px;border-radius:999px}
+  .content{padding:24px 30px 80px;max-width:1400px;width:100%}
+
+  /* ---------- primitives ---------- */
+  .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}
+  .col-4{grid-column:span 4}.col-5{grid-column:span 5}.col-6{grid-column:span 6}
+  .col-7{grid-column:span 7}.col-8{grid-column:span 8}.col-12{grid-column:span 12}
+  @media (max-width:1180px){
+    .app{grid-template-columns:74px minmax(0,1fr)}
+    .brand-text,.nav-label,.nav-item span,.side-foot{display:none}
+    .brand{justify-content:center;padding:0}
+    .nav-item{justify-content:center;padding:11px}
+    .col-8,.col-7,.col-6,.col-5,.col-4{grid-column:span 12}
+  }
+  .card{position:relative;background:linear-gradient(180deg,rgba(255,255,255,.024),rgba(255,255,255,0) 130px),var(--panel);
+    border:1px solid var(--line);border-radius:var(--radius);padding:18px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+  .card-head h3{margin:0;font-size:13.5px;font-weight:620;letter-spacing:.2px}
+  .hint{font-size:11.5px;color:var(--dim);line-height:1.6}
+  .link{font-size:11.5px;color:var(--accent);cursor:pointer;text-decoration:none}
+  .link:hover{text-decoration:underline}
+  .badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:500;
+    padding:3px 9px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
+  .badge-ok{color:#84e8b0;background:rgba(53,208,127,.1);border-color:rgba(53,208,127,.22)}
+  .badge-warn{color:#f7cd6b;background:rgba(240,180,41,.1);border-color:rgba(240,180,41,.24)}
+  .badge-bad{color:#ffaaaa;background:rgba(255,92,92,.1);border-color:rgba(255,92,92,.24)}
+  .badge-muted{color:var(--muted);background:#151a24;border-color:var(--line)}
+  .badge-accent{color:#a9c9ff;background:rgba(76,141,255,.1);border-color:rgba(76,141,255,.24)}
+  .dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+  .dot-ok{color:var(--ok)}.dot-warn{color:var(--warn)}.dot-bad{color:var(--bad)}.dot-muted{color:var(--dim)}
+  .pulse{animation:pulse 1.9s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(53,208,127,.45)}50%{opacity:.65;box-shadow:0 0 0 4px rgba(53,208,127,0)}}
+
+  /* ---------- hero ---------- */
+  .hero{padding:22px 24px 18px;overflow:hidden;
+    background:radial-gradient(620px 220px at -5% -30%,rgba(76,141,255,.16),transparent 70%),
+      linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,0) 140px),var(--panel)}
+  .hero::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;
+    background:linear-gradient(180deg,#4c8dff,#8b5cf6)}
+  .hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}
+  .eyebrow{font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
+  .hero-name{display:flex;align-items:center;gap:11px;margin-top:7px;font-size:27px;font-weight:660;letter-spacing:.3px}
+  .hero-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:var(--muted)}
+  .hero-meta b{color:var(--text);font-weight:560}
+  .sep{color:#334054}
+  .hero-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;
+    margin-top:18px;padding-top:14px;border-top:1px solid var(--line-2)}
+  .hero-actions{display:flex;gap:8px}
+  .ring{--p:72;width:106px;height:106px;position:relative;border-radius:50%;flex:none;display:grid;place-items:center;
+    background:conic-gradient(from -90deg,var(--accent) calc(var(--p)*1%),rgba(255,255,255,.06) 0)}
+  .ring::after{content:"";position:absolute;inset:7px;border-radius:50%;background:#0e131b}
+  .ring-in{position:relative;z-index:1;text-align:center;line-height:1.1}
+  .ring-in b{display:block;font-family:var(--mono);font-size:23px;font-weight:600}
+  .ring-in span{font-size:10px;color:var(--dim)}
+
+  /* ---------- services ---------- */
+  .svc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .svc-id{display:flex;gap:11px;align-items:center}
+  .glyph{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;
+    font-weight:700;font-size:14px;border:1px solid rgba(255,255,255,.08)}
+  .glyph-blue{background:linear-gradient(140deg,rgba(76,141,255,.28),rgba(76,141,255,.08));color:#a9c9ff}
+  .glyph-violet{background:linear-gradient(140deg,rgba(139,92,246,.28),rgba(139,92,246,.08));color:#c9b6ff}
+  .svc-name{font-size:15px;font-weight:620}
+  .svc-kind{font-size:11px;color:var(--dim);margin-top:1px}
+  .route{margin:15px 0 14px;display:flex;flex-direction:column;gap:7px}
+  .route-row{display:flex;align-items:center;gap:9px;font-size:12px}
+  .route-row .k{width:30px;color:var(--dim);font-size:11px;flex:none}
+  .route-row code{background:#0b0f16;border:1px solid var(--line-2);border-radius:7px;padding:3px 8px;
+    font-size:11.5px;color:#c3d2e8}
+  .route-arrow{color:#3b475c;font-size:11px}
+  .svc-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;
+    border-top:1px solid var(--line-2);border-bottom:1px solid var(--line-2);padding:11px 0;margin-bottom:12px}
+  .svc-stats b{display:block;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+  .svc-stats span{font-size:10.5px;color:var(--dim)}
+  .svc-foot{display:flex;align-items:center;justify-content:space-between}
+  .online{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#84e8b0}
+  .online.off{color:var(--dim)}
+
+  /* ---------- queue ---------- */
+  .queue-item{border:1px solid var(--line-2);background:#0c1118;border-radius:11px;padding:12px}
+  .qi-top{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:560}
+  .qi-ip{margin-left:auto;font-size:11px;color:var(--dim)}
+  .qi-meta{font-size:11.5px;color:var(--muted);margin-top:5px}
+  .qi-bar{height:4px;border-radius:99px;background:#1a2130;margin:10px 0 7px;overflow:hidden}
+  .qi-bar i{display:block;height:100%;background:linear-gradient(90deg,#d99b1f,#f0b429);border-radius:99px}
+  .qi-foot{font-size:10.5px;color:var(--dim)}
+  .queue-empty{margin-top:10px;border:1px dashed var(--line);border-radius:11px;padding:16px;text-align:center;
+    font-size:11.5px;color:var(--dim)}
+
+  /* ---------- gpu ---------- */
+  .gpu + .gpu{margin-top:14px}
+  .gpu-top{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:7px}
+  .gpu-name{font-size:12.5px;color:var(--muted)}
+  .gpu-name b{color:var(--text);font-weight:560}
+  .gpu-val{font-family:var(--mono);font-size:11.5px;color:var(--dim)}
+  .gpu-val b{color:var(--text);font-weight:600}
+  .bar{height:10px;border-radius:99px;background:#0b0f16;border:1px solid var(--line-2);
+    overflow:hidden;display:flex}
+  .seg{height:100%;display:block}
+  .seg-ollama{background:linear-gradient(90deg,#3b7ef0,#5b9dff)}
+  .seg-comfy{background:linear-gradient(90deg,#7c4ddb,#a17bff)}
+  .seg-sys{background:#46536a}
+  .legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;font-size:11px;color:var(--muted)}
+  .legend i{width:8px;height:8px;border-radius:3px;display:inline-block;margin-right:6px;vertical-align:middle}
+  .lg-ollama{background:#4c8dff}.lg-comfy{background:#9b6cff}.lg-sys{background:#46536a}
+  .lg-free{background:#1a2130;border:1px solid var(--line)}
+
+  /* ---------- timeline ---------- */
+  .tl{list-style:none;margin:0;padding:0}
+  .tl li{display:grid;grid-template-columns:9px minmax(0,1fr) auto;gap:11px;padding:9px 0;
+    border-bottom:1px dashed var(--line-2);align-items:start}
+  .tl li:last-child{border-bottom:0;padding-bottom:0}
+  .tl-dot{width:7px;height:7px;border-radius:50%;margin-top:6px;background:var(--ok);
+    box-shadow:0 0 0 3px rgba(53,208,127,.1)}
+  .tl-dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(240,180,41,.1)}
+  .tl-dot.bad{background:var(--bad);box-shadow:0 0 0 3px rgba(255,92,92,.1)}
+  .tl-title{font-size:12.5px;font-weight:540}
+  .tl-meta{font-size:11px;color:var(--dim);margin-top:2px}
+  .tl-meta b{color:var(--muted);font-weight:600}
+  .tl time{font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+
+  /* ---------- forms ---------- */
+  .page-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px}
+  .seg-tabs{display:inline-flex;padding:3px;border:1px solid var(--line);border-radius:10px;background:#0c1018}
+  .seg-tabs button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;
+    padding:6px 16px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:7px}
+  .seg-tabs button.active{background:#1b2333;color:var(--text);box-shadow:0 1px 0 rgba(255,255,255,.05) inset}
+  .field{display:flex;flex-direction:column;gap:6px}
+  .label{font-size:11.5px;color:var(--muted);font-weight:520;letter-spacing:.02em}
+  .input,select,input[type=text],input[type=number]{width:100%;background:#0b0f16;border:1px solid var(--line);
+    border-radius:9px;color:var(--text);padding:9px 11px;font:inherit;font-size:12.5px;outline:none;
+    transition:border-color .15s,box-shadow .15s}
+  .input:focus,select:focus,input:focus{border-color:rgba(76,141,255,.65);box-shadow:0 0 0 3px rgba(76,141,255,.13)}
+  .input.mono{font-family:var(--mono)}
+  .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .section-gap{margin-top:16px}
+  .input-row{display:flex;align-items:center;gap:8px}
+  .input-row .host{width:132px;flex:none}
+  .input-row .colon{color:var(--dim);font-family:var(--mono)}
+  .input-row .port{width:96px;flex:none}
+  .with-btn{display:flex;gap:8px}
+  .with-btn .input{flex:1}
+  .readonly{display:flex;align-items:center;gap:10px;padding:8px 2px}
+  .inline-hint{display:flex;align-items:center;gap:8px;margin-top:9px;padding:8px 11px;border-radius:9px;
+    background:rgba(76,141,255,.06);border:1px solid rgba(76,141,255,.16);font-size:11.5px;color:#a9c9ff}
+  .inline-hint code{color:#d5e4ff}
+  .warn-strip{display:flex;gap:9px;align-items:flex-start;margin-top:12px;padding:9px 11px;border-radius:9px;
+    background:rgba(240,180,41,.06);border:1px solid rgba(240,180,41,.18);font-size:11.5px;color:#e8c67a}
+  .warn-strip svg{width:14px;height:14px;flex:none;margin-top:2px;stroke:currentColor;fill:none;stroke-width:1.8}
+
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:9px;
+    padding:8px 13px;font:inherit;font-size:12.5px;border:1px solid var(--line);background:#141a24;
+    color:var(--text);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,transform .05s}
+  .btn:hover{background:#1a2130;border-color:#2c3547}
+  .btn:active{transform:translateY(1px)}
+  .btn svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8}
+  .btn-primary{background:linear-gradient(180deg,#4f93ff,#3b7ef0);border-color:#3b7ef0;color:#fff;
+    box-shadow:0 6px 16px rgba(59,126,240,.25)}
+  .btn-primary:hover{background:linear-gradient(180deg,#5c9dff,#4285f5);border-color:#4285f5}
+  .btn-ghost{background:transparent}
+  .btn-danger{color:#ffb4b4;border-color:rgba(255,92,92,.3);background:rgba(255,92,92,.08)}
+  .btn-danger:hover{background:rgba(255,92,92,.14);border-color:rgba(255,92,92,.45)}
+  .btn-sm{padding:6px 10px;font-size:11.5px}
+  .btn-icon{padding:7px;width:33px;height:33px}
+
+  .radio-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:4px}
+  .rc{position:relative;border:1px solid var(--line);border-radius:11px;padding:12px 13px;cursor:pointer;
+    background:#0c1118;transition:border-color .15s,background .15s}
+  .rc:hover{border-color:#2c3547;background:#0f141d}
+  .rc.active{border-color:rgba(76,141,255,.55);background:rgba(76,141,255,.07);
+    box-shadow:inset 0 0 0 1px rgba(76,141,255,.14)}
+  .rc input{position:absolute;opacity:0;pointer-events:none}
+  .rc-title{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+  .rc-desc{font-size:11px;color:var(--dim);margin-top:4px;line-height:1.55}
+
+  .plan{background:#0b0f16;border:1px solid var(--line-2);border-radius:11px;padding:11px 14px;margin-top:14px}
+  .plan-title{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin-bottom:7px}
+  .plan-step{display:flex;gap:10px;align-items:center;font-size:12px;padding:3px 0;color:#c6d3e6}
+  .plan-step .n{width:18px;height:18px;flex:none;border-radius:50%;background:#1a2130;color:var(--muted);
+    font-size:10px;display:grid;place-items:center;font-family:var(--mono)}
+  .plan-step code{font-size:11.5px;color:#9fb3cc}
+  .plan-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+
+  .switch{width:38px;height:21px;border-radius:999px;background:#242c3b;position:relative;flex:none;
+    border:1px solid #2c3547;cursor:pointer;transition:background .18s}
+  .switch.on{background:linear-gradient(90deg,#3b7ef0,#5b9dff);border-color:#4c8dff}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;
+    background:#fff;transition:left .18s}
+  .switch.on::after{left:19px}
+  .switch-row{display:flex;align-items:center;gap:10px;padding-top:7px}
+
+  .fold{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:0;overflow:hidden}
+  .fold summary{list-style:none;cursor:pointer;padding:15px 18px;display:flex;align-items:center;gap:10px;
+    font-size:13px;font-weight:600}
+  .fold summary::-webkit-details-marker{display:none}
+  .fold summary .chev{margin-left:auto;transition:transform .18s;color:var(--dim)}
+  .fold[open] summary .chev{transform:rotate(90deg)}
+  .fold-body{padding:0 18px 18px;border-top:1px solid var(--line-2);padding-top:16px}
+
+  .dirty-bar{position:fixed;left:236px;right:0;bottom:0;z-index:30;display:flex;align-items:center;gap:14px;
+    padding:12px 30px;background:rgba(13,17,25,.92);backdrop-filter:blur(12px);border-top:1px solid var(--line);
+    transform:translateY(110%);transition:transform .22s}
+  .dirty-bar.show{transform:translateY(0)}
+  .dirty-bar .txt{font-size:12.5px;color:var(--muted)}
+  .dirty-bar .spacer{flex:1}
+  @media (max-width:1180px){.dirty-bar{left:74px}}
+
+  /* ---------- logs ---------- */
+  .chips{display:flex;gap:6px}
+  .chip{font-size:11.5px;padding:5px 11px;border-radius:999px;border:1px solid var(--line);
+    background:#0c1118;color:var(--muted);cursor:pointer}
+  .chip.active{background:rgba(76,141,255,.12);border-color:rgba(76,141,255,.3);color:#bcd4ff}
+  .search{position:relative;width:220px}
+  .search input{padding-left:30px}
+  .search svg{position:absolute;left:9px;top:8px;width:14px;height:14px;stroke:var(--dim);fill:none;stroke-width:1.8}
+  .log-row{display:grid;grid-template-columns:74px 52px 66px minmax(0,1fr) auto;gap:12px;align-items:center;
+    padding:7px 0;border-bottom:1px solid var(--line-2);font-size:12px}
+  .log-row:last-child{border-bottom:0}
+  .log-time{font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+  .lvl{font-size:10px;font-weight:600;letter-spacing:.04em;text-align:center;padding:2px 0;border-radius:5px}
+  .lvl-info{color:#8fb8ff;background:rgba(76,141,255,.1)}
+  .lvl-warn{color:#f7cd6b;background:rgba(240,180,41,.1)}
+  .lvl-err{color:#ffaaaa;background:rgba(255,92,92,.1)}
+  .log-svc{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+  .log-msg{color:#c6d3e6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .log-msg em{font-style:normal;color:var(--text)}
+  .log-dur{font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+  .stat-row{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .mini-stat b{display:block;font-size:21px;font-weight:600;font-variant-numeric:tabular-nums}
+  .mini-stat span{font-size:11px;color:var(--dim)}
+  .spark{display:flex;align-items:flex-end;gap:5px;height:44px;margin-top:12px}
+  .spark i{flex:1;background:linear-gradient(180deg,rgba(76,141,255,.85),rgba(76,141,255,.25));
+    border-radius:3px 3px 0 0;min-height:4px}
+
+  /* ---------- modal / toast ---------- */
+  .modal{position:fixed;inset:0;z-index:50;display:none;place-items:center;background:rgba(5,7,11,.66);
+    backdrop-filter:blur(4px);padding:24px}
+  .modal.open{display:grid}
+  .modal-card{width:min(560px,100%);background:var(--panel-2);border:1px solid var(--line);border-radius:16px;
+    box-shadow:0 30px 80px rgba(0,0,0,.55);overflow:hidden}
+  .modal-head{padding:16px 20px;border-bottom:1px solid var(--line-2);display:flex;align-items:center;gap:10px}
+  .modal-head h3{margin:0;font-size:14px;font-weight:620}
+  .modal-body{padding:18px 20px;max-height:60vh;overflow:auto}
+  .modal-foot{padding:13px 20px;border-top:1px solid var(--line-2);display:flex;justify-content:flex-end;gap:8px}
+  .code{background:#080b11;border:1px solid var(--line-2);border-radius:9px;padding:12px 14px;
+    font-family:var(--mono);font-size:11.5px;line-height:1.75;color:#b9c9de;white-space:pre-wrap;overflow:auto}
+  .toast{position:fixed;right:24px;bottom:24px;z-index:60;display:flex;flex-direction:column;gap:8px}
+  .toast .t{background:#161d29;border:1px solid #2b3547;border-radius:10px;padding:10px 14px;font-size:12.5px;
+    box-shadow:0 14px 34px rgba(0,0,0,.45);animation:slide .2s ease both}
+  @keyframes slide{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+  .page{display:none}
+  .page.active{display:block}
+  .section-title{font-size:11px;letter-spacing:.11em;text-transform:uppercase;color:var(--dim);margin:2px 0 0}
+  .card-body-tight{padding-top:2px}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2"/><path d="M9.5 2.8v3.7M14.5 2.8v3.7M9.5 17.5v3.7M14.5 17.5v3.7M2.8 9.5h3.7M2.8 14.5h3.7M17.5 9.5h3.7M17.5 14.5h3.7"/></svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-name">GPU Gateway</div>
+        <div class="brand-sub">独占调度 · 本地</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="nav-label">管理</div>
+      <nav class="nav" style="margin-top:7px">
+        <div class="nav-item active" data-page="dashboard">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg>
+          <span>总览</span>
+        </div>
+        <div class="nav-item" data-page="services">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+          <span>服务配置</span>
+        </div>
+        <div class="nav-item" data-page="settings">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>
+          <span>全局设置</span>
+        </div>
+        <div class="nav-item" data-page="logs">
+          <svg viewBox="0 0 24 24"><path d="M5 4h14M5 9.3h9M5 14.6h14M5 20h7"/></svg>
+          <span>事件日志</span>
+        </div>
+      </nav>
+    </div>
+
+    <div class="side-foot">
+      <div class="side-card">
+        <div class="side-line"><span class="online"><i class="dot dot-ok pulse"></i>网关运行中</span></div>
+        <div class="side-line"><span>已运行</span><span class="side-val">2h 14m</span></div>
+        <div class="side-line"><span>监听</span><span class="side-val">11434 · 8188</span></div>
+      </div>
+      <div class="side-line" style="padding:0 4px"><span>v0.1.0 原型</span><span class="side-val">127.0.0.1:9000</span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">总览</h1>
+        <div class="sub" id="page-sub">GPU 独占调度 · 当前状态</div>
+      </div>
+      <div class="topbar-right">
+        <span class="live"><i class="dot dot-ok pulse"></i>实时</span>
+        <span class="clock">19:22:31</span>
+        <button class="btn btn-icon btn-ghost" title="刷新" onclick="toast('已刷新状态')">
+          <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 5v6h-6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- ======================= 总览 ======================= -->
+      <section class="page active" data-page="dashboard">
+        <div class="grid">
+          <article class="card col-8 hero">
+            <div class="hero-top">
+              <div>
+                <div class="eyebrow">当前占用</div>
+                <div class="hero-name">
+                  <span class="glyph glyph-blue">O</span> Ollama
+                  <span class="badge badge-ok"><i class="dot dot-ok pulse"></i>占用中</span>
+                </div>
+                <div class="hero-meta">
+                  <span>来源 <b class="mono">192.168.1.23</b></span><span class="sep">·</span>
+                  <span>活动请求 <b>2</b></span><span class="sep">·</span>
+                  <span>已持续 <b class="mono">03:12</b></span>
+                </div>
+              </div>
+              <div class="ring" style="--p:72">
+                <div class="ring-in"><b>87</b><span>秒后释放</span></div>
+              </div>
+            </div>
+            <div class="hero-foot">
+              <div class="hint">空闲 120 秒后自动释放 · 队列中 1 个请求等待切换</div>
+              <div class="hero-actions">
+                <button class="btn btn-ghost btn-sm" data-modal="release">立即释放</button>
+                <button class="btn btn-ghost btn-sm" data-modal="switch">切换到 ComfyUI</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="card col-4">
+            <div class="card-head">
+              <h3>等待队列</h3>
+              <span class="badge badge-warn">1 个</span>
+            </div>
+            <div class="queue-item">
+              <div class="qi-top"><i class="dot dot-warn"></i> ComfyUI <span class="qi-ip mono">192.168.1.45</span></div>
+              <div class="qi-meta">已等待 48s · 排队位置 1</div>
+              <div class="qi-bar"><i style="width:53%"></i></div>
+              <div class="qi-foot">超过 90s 将返回 503</div>
+            </div>
+            <div class="queue-empty">队列为空时，请求会立即获得租约</div>
+          </article>
+
+          <article class="card col-6">
+            <div class="svc-head">
+              <div class="svc-id">
+                <span class="glyph glyph-blue">O</span>
+                <div><div class="svc-name">Ollama</div><div class="svc-kind">内置适配器 · ollama</div></div>
+              </div>
+              <span class="badge badge-ok"><i class="dot dot-ok"></i>占用中</span>
+            </div>
+            <div class="route">
+              <div class="route-row"><span class="k">转发</span><code>0.0.0.0:11434</code><span class="route-arrow">局域网</span></div>
+              <div class="route-row"><span class="k">后端</span><code>127.0.0.1:21434</code><span class="route-arrow">仅本机</span></div>
+            </div>
+            <div class="svc-stats">
+              <div><b>17.3 GB</b><span>显存占用</span></div>
+              <div><b>2</b><span>活动请求</span></div>
+              <div><b>12 ms</b><span>健康检查</span></div>
+            </div>
+            <div class="svc-foot">
+              <span class="online"><i class="dot dot-ok"></i>在线</span>
+              <button class="btn btn-ghost btn-sm" onclick="toast('新窗口打开 http://192.168.1.10:11434')">打开</button>
+            </div>
+          </article>
+
+          <article class="card col-6">
+            <div class="svc-head">
+              <div class="svc-id">
+                <span class="glyph glyph-violet">C</span>
+                <div><div class="svc-name">ComfyUI</div><div class="svc-kind">内置适配器 · comfyui</div></div>
+              </div>
+              <span class="badge badge-warn"><i class="dot dot-warn"></i>排队中</span>
+            </div>
+            <div class="route">
+              <div class="route-row"><span class="k">转发</span><code>0.0.0.0:8188</code><span class="route-arrow">局域网</span></div>
+              <div class="route-row"><span class="k">后端</span><code>127.0.0.1:18188</code><span class="route-arrow">仅本机</span></div>
+            </div>
+            <div class="svc-stats">
+              <div><b>0.1 GB</b><span>显存占用</span></div>
+              <div><b>1</b><span>排队请求</span></div>
+              <div><b>8 ms</b><span>健康检查</span></div>
+            </div>
+            <div class="svc-foot">
+              <span class="online"><i class="dot dot-ok"></i>在线</span>
+              <button class="btn btn-ghost btn-sm" onclick="toast('新窗口打开 http://192.168.1.10:8188')">打开</button>
+            </div>
+          </article>
+
+          <article class="card col-7">
+            <div class="card-head">
+              <h3>GPU 显存</h3>
+              <span class="hint">每 300ms 采样 · 阈值 1024 MB</span>
+            </div>
+            <div class="gpu">
+              <div class="gpu-top">
+                <span class="gpu-name"><b>GPU 0</b> · RTX 4060 Ti</span>
+                <span class="gpu-val"><b>10.3</b> / 16.0 GB</span>
+              </div>
+              <div class="bar">
+                <i class="seg seg-ollama" style="width:63.7%"></i>
+                <i class="seg seg-sys" style="width:0.7%"></i>
+              </div>
+            </div>
+            <div class="gpu">
+              <div class="gpu-top">
+                <span class="gpu-name"><b>GPU 1</b> · RTX 3060</span>
+                <span class="gpu-val"><b>7.2</b> / 12.0 GB</span>
+              </div>
+              <div class="bar">
+                <i class="seg seg-ollama" style="width:59.2%"></i>
+                <i class="seg seg-sys" style="width:0.8%"></i>
+              </div>
+            </div>
+            <div class="legend">
+              <span><i class="lg-ollama"></i>Ollama 17.3 GB</span>
+              <span><i class="lg-comfy"></i>ComfyUI 0.1 GB</span>
+              <span><i class="lg-sys"></i>系统/桌面 0.2 GB</span>
+              <span><i class="lg-free"></i>空闲 10.5 GB</span>
+            </div>
+          </article>
+
+          <article class="card col-5">
+            <div class="card-head">
+              <h3>最近切换</h3>
+              <a class="link" onclick="go('logs')">全部日志</a>
+            </div>
+            <ul class="tl">
+              <li>
+                <span class="tl-dot"></span>
+                <div><div class="tl-title">ComfyUI → Ollama</div>
+                  <div class="tl-meta">释放 1.2s · 归还 2.8s · 总计 <b>4.0s</b></div></div>
+                <time>19:22:31</time>
+              </li>
+              <li>
+                <span class="tl-dot warn"></span>
+                <div><div class="tl-title">ComfyUI 释放重试 1 次</div>
+                  <div class="tl-meta">首次显存仍有 4.2 GB，重试后通过</div></div>
+                <time>19:18:02</time>
+              </li>
+              <li>
+                <span class="tl-dot"></span>
+                <div><div class="tl-title">Ollama → ComfyUI</div>
+                  <div class="tl-meta">释放 0.9s · 归还 3.1s · 总计 <b>4.1s</b></div></div>
+                <time>19:17:40</time>
+              </li>
+              <li>
+                <span class="tl-dot"></span>
+                <div><div class="tl-title">网关启动，接管租约</div>
+                  <div class="tl-meta">检测到 Ollama 占用 17.2 GB</div></div>
+                <time>17:08:12</time>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <!-- ======================= 服务配置 ======================= -->
+      <section class="page" data-page="services">
+        <div class="page-head">
+          <div class="seg-tabs" id="svc-tabs">
+            <button class="active" data-svc="ollama"><i class="dot dot-ok"></i>Ollama</button>
+            <button data-svc="comfyui"><i class="dot dot-ok"></i>ComfyUI</button>
+          </div>
+          <div class="hint">同一套 schema，每个服务一份配置</div>
+        </div>
+        <div id="svc-host"></div>
+      </section>
+
+      <!-- ======================= 全局设置 ======================= -->
+      <section class="page" data-page="settings">
+        <div class="grid">
+          <article class="card col-12">
+            <div class="card-head"><h3>GPU 与显存</h3><span class="hint">两卡一起参与互斥</span></div>
+            <div class="grid-2">
+              <div class="field">
+                <span class="label">参与互斥的显卡</span>
+                <div class="radio-cards" style="grid-template-columns:1fr 1fr">
+                  <label class="rc active"><input type="checkbox" checked>
+                    <div class="rc-title">GPU 0 · RTX 4060 Ti</div><div class="rc-desc">16 GB · cuda:0</div></label>
+                  <label class="rc active"><input type="checkbox" checked>
+                    <div class="rc-title">GPU 1 · RTX 3060</div><div class="rc-desc">12 GB · cuda:1</div></label>
+                </div>
+              </div>
+              <div class="field">
+                <span class="label">释放判定</span>
+                <div class="grid-2" style="gap:12px">
+                  <label class="field"><span class="hint">占用低于 (MB)</span><input class="input mono" value="1024"></label>
+                  <label class="field"><span class="hint">采样间隔 (ms)</span><input class="input mono" value="300"></label>
+                </div>
+                <span class="hint" style="margin-top:6px">两卡都低于阈值才算释放完成；实测卸载后仍有 100–300 MB 残留</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="card col-6">
+            <div class="card-head"><h3>租约调度</h3></div>
+            <div class="grid-2" style="gap:14px">
+              <label class="field"><span class="label">空闲释放 (秒)</span><input class="input mono" value="120"></label>
+              <label class="field"><span class="label">最大等待 (秒)</span><input class="input mono" value="90"></label>
+              <label class="field"><span class="label">队列策略</span>
+                <select><option>FIFO · 先到先得</option><option>交互优先</option></select></label>
+              <label class="field"><span class="label">释放失败时</span>
+                <select><option>中止切换并报错</option><option>继续转发（不推荐）</option></select></label>
+              <label class="field" style="grid-column:span 2"><span class="label">饥饿保护 (秒)</span>
+                <input class="input mono" value="120">
+                <span class="hint">排队超过该时长后，下一个空闲间隙强制让出</span></label>
+            </div>
+          </article>
+
+          <article class="card col-6">
+            <div class="card-head"><h3>管理界面</h3></div>
+            <div class="grid-2" style="gap:14px">
+              <label class="field"><span class="label">监听地址</span>
+                <select><option>127.0.0.1</option><option>0.0.0.0（需 Token）</option></select></label>
+              <label class="field"><span class="label">端口</span><input class="input mono" value="9000"></label>
+              <label class="field" style="grid-column:span 2"><span class="label">访问 Token</span>
+                <div class="with-btn"><input class="input mono" type="password" value="················"><button class="btn btn-sm">显示</button></div>
+                <span class="hint">UI 可执行 Shell 释放指令，暴露到局域网时必须设置</span></label>
+            </div>
+          </article>
+
+          <article class="card col-12">
+            <div class="card-head"><h3>配置文件</h3><span class="hint mono">~/.config/gpu-gateway/config.json</span></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-sm">导出配置</button>
+              <button class="btn btn-sm">导入配置</button>
+              <button class="btn btn-sm btn-danger">恢复默认</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ======================= 事件日志 ======================= -->
+      <section class="page" data-page="logs">
+        <div class="grid" style="margin-bottom:16px">
+          <article class="card col-8">
+            <div class="card-head"><h3>最近切换耗时</h3><span class="hint">最近 12 次，单位秒</span></div>
+            <div class="spark">
+              <i style="height:38%"></i><i style="height:62%"></i><i style="height:44%"></i><i style="height:80%"></i>
+              <i style="height:55%"></i><i style="height:35%"></i><i style="height:70%"></i><i style="height:48%"></i>
+              <i style="height:92%"></i><i style="height:60%"></i><i style="height:42%"></i><i style="height:100%"></i>
+            </div>
+          </article>
+          <article class="card col-4">
+            <div class="stat-row">
+              <div class="mini-stat"><b>12</b><span>今日切换</span></div>
+              <div class="mini-stat"><b>4.2s</b><span>平均耗时</span></div>
+              <div class="mini-stat"><b>1</b><span>释放重试</span></div>
+            </div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-head" style="margin-bottom:10px">
+            <h3>事件流</h3>
+            <div style="display:flex;gap:8px;align-items:center">
+              <div class="chips">
+                <span class="chip active">全部</span><span class="chip">INFO</span>
+                <span class="chip">WARN</span><span class="chip">ERROR</span>
+              </div>
+              <div class="search">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input class="input" placeholder="搜索来源、服务或消息">
+              </div>
+            </div>
+          </div>
+
+          <div class="log-row"><span class="log-time">19:22:31</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gateway</span><span class="log-msg">切换完成 <em>ComfyUI → Ollama</em> · 释放 1.2s · 归还 2.8s</span><span class="log-dur">4.0s</span></div>
+          <div class="log-row"><span class="log-time">19:22:31</span><span class="lvl lvl-info">INFO</span><span class="log-svc">ollama</span><span class="log-msg">租约授予 · 来源 <em>192.168.1.23</em> · 空闲释放 120s</span><span class="log-dur">—</span></div>
+          <div class="log-row"><span class="log-time">19:22:30</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gpu</span><span class="log-msg">GPU0 11.8G → 0.1G，GPU1 9.4G → 0.1G，低于阈值</span><span class="log-dur">2.8s</span></div>
+          <div class="log-row"><span class="log-time">19:22:29</span><span class="lvl lvl-info">INFO</span><span class="log-svc">comfyui</span><span class="log-msg">POST /free 200 · {"unload_models":true,"free_memory":true}</span><span class="log-dur">1.2s</span></div>
+          <div class="log-row"><span class="log-time">19:22:28</span><span class="lvl lvl-warn">WARN</span><span class="log-svc">comfyui</span><span class="log-msg">队列仍有 1 个待处理任务，等待 1.2s 后释放</span><span class="log-dur">1.2s</span></div>
+          <div class="log-row"><span class="log-time">19:22:27</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gateway</span><span class="log-msg">收到切换请求 <em>ComfyUI → Ollama</em> · 触发者 192.168.1.23</span><span class="log-dur">—</span></div>
+          <div class="log-row"><span class="log-time">19:21:58</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gateway</span><span class="log-msg">Ollama 请求挂起（持有人 ComfyUI，排队位置 1）</span><span class="log-dur">43s</span></div>
+          <div class="log-row"><span class="log-time">19:18:02</span><span class="lvl lvl-warn">WARN</span><span class="log-svc">comfyui</span><span class="log-msg">释放后显存仍有 4.2G，重试 1/2</span><span class="log-dur">8.6s</span></div>
+          <div class="log-row"><span class="log-time">19:17:40</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gateway</span><span class="log-msg">切换完成 <em>Ollama → ComfyUI</em></span><span class="log-dur">4.1s</span></div>
+          <div class="log-row"><span class="log-time">19:15:12</span><span class="lvl lvl-err">ERROR</span><span class="log-svc">ollama</span><span class="log-msg">健康检查失败 ECONNREFUSED · 重试 2/3 后恢复</span><span class="log-dur">6.0s</span></div>
+          <div class="log-row"><span class="log-time">19:10:04</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gpu</span><span class="log-msg">采样 nvidia-smi · GPU0 102 MB / GPU1 96 MB</span><span class="log-dur">—</span></div>
+          <div class="log-row"><span class="log-time">17:08:12</span><span class="lvl lvl-info">INFO</span><span class="log-svc">gateway</span><span class="log-msg">启动完成 · 监听 0.0.0.0:11434、0.0.0.0:8188 · 接管既有租约</span><span class="log-dur">—</span></div>
+        </article>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<div class="dirty-bar" id="dirty-bar">
+  <span class="txt">有未保存的修改</span>
+  <span class="spacer"></span>
+  <button class="btn btn-sm btn-ghost" onclick="discard()">放弃</button>
+  <button class="btn btn-sm btn-primary" onclick="save()">保存并应用</button>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-head"><h3 id="modal-title">标题</h3></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ---------------- data ---------------- */
+const SERVICES = [
+  {
+    id:'ollama', name:'Ollama', glyph:'O', tone:'blue', state:'占用中', stateCls:'ok',
+    badgeText:'内置 · ollama', endpoint:'http://127.0.0.1:21434',
+    host:'0.0.0.0', port:11434, lan:'http://192.168.1.10:11434',
+    healthPath:'/api/version', healthInterval:'5',
+    busyPath:'/api/ps', busyPtr:'/models', busyExpect:'为空',
+    release:'builtin', ttl:'',
+    plan:['GET <code>/api/ps</code> 读取已加载模型','POST <code>/api/generate</code> <code>{"keep_alive":0}</code> × N',
+          '轮询 nvidia-smi，两卡占用 ≤ 1024 MB','超时 30s · 失败则中止切换']
+  },
+  {
+    id:'comfyui', name:'ComfyUI', glyph:'C', tone:'violet', state:'排队中', stateCls:'warn',
+    badgeText:'内置 · comfyui', endpoint:'http://127.0.0.1:18188',
+    host:'0.0.0.0', port:8188, lan:'http://192.168.1.10:8188',
+    healthPath:'/system_stats', healthInterval:'5',
+    busyPath:'/queue', busyPtr:'/queue_running', busyExpect:'为空',
+    release:'builtin', ttl:'',
+    plan:['GET <code>/queue</code> 确认无运行中任务','POST <code>/free</code> <code>{"unload_models":true,"free_memory":true}</code>',
+          '轮询 nvidia-smi，两卡占用 ≤ 1024 MB','超时 30s · 失败则中止切换']
+  }
+];
+
+const PAGE_META = {
+  dashboard:['总览','GPU 独占调度 · 当前状态'],
+  services:['服务配置','后端地址、转发端口与释放指令'],
+  settings:['全局设置','显存、租约与管理界面'],
+  logs:['事件日志','切换、释放与请求记录']
+};
+
+/* ---------------- routing ---------------- */
+function go(page){
+  location.hash = '#/' + page;
+}
+function renderRoute(){
+  const page = (location.hash || '#/dashboard').split('/')[1] || 'dashboard';
+  const target = PAGE_META[page] ? page : 'dashboard';
+  document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.dataset.page === target));
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === target));
+  document.getElementById('page-title').textContent = PAGE_META[target][0];
+  document.getElementById('page-sub').textContent = PAGE_META[target][1];
+  document.getElementById('dirty-bar').classList.remove('show');
+  window.scrollTo({top:0});
+}
+window.addEventListener('hashchange', renderRoute);
+document.querySelectorAll('.nav-item').forEach(el => el.addEventListener('click', () => go(el.dataset.page)));
+
+/* ---------------- service config form ---------------- */
+let currentSvc = 'ollama';
+
+function renderService(id){
+  const s = SERVICES.find(x => x.id === id);
+  currentSvc = id;
+  document.querySelectorAll('#svc-tabs button').forEach(b => b.classList.toggle('active', b.dataset.svc === id));
+
+  const rc = (mode, title, desc) => `
+    <label class="rc ${s.release === mode ? 'active' : ''}" data-mode="${mode}">
+      <input type="radio" name="release" ${s.release === mode ? 'checked' : ''}>
+      <div class="rc-title">${title}</div>
+      <div class="rc-desc">${desc}</div>
+    </label>`;
+
+  document.getElementById('svc-host').innerHTML = `
+  <div class="grid">
+    <article class="card col-12">
+      <div class="card-head"><h3>基本信息</h3>
+        <span class="badge badge-${s.stateCls}"><i class="dot dot-${s.stateCls}"></i>${s.state}</span>
+      </div>
+      <div class="grid-3">
+        <label class="field"><span class="label">显示名称</span><input class="input" value="${s.name}" data-dirty></label>
+        <div class="field"><span class="label">启用</span>
+          <div class="switch-row"><span class="switch on" onclick="this.classList.toggle('on'); markDirty()"></span>
+          <span class="hint">启用后网关才会监听并转发</span></div>
+        </div>
+        <div class="field"><span class="label">适配器</span>
+          <div class="readonly"><span class="badge badge-accent">${s.badgeText}</span>
+          <span class="hint">提供健康检查与释放的默认实现</span></div>
+        </div>
+      </div>
+    </article>
+
+    <article class="card col-12">
+      <div class="card-head"><h3>访问地址</h3><span class="hint">别人访问转发地址，互斥由网关执行</span></div>
+      <div class="grid-2">
+        <div class="field">
+          <span class="label">后端真实地址</span>
+          <div class="with-btn">
+            <input class="input mono" value="${s.endpoint}" data-dirty>
+            <button class="btn btn-sm" onclick="testConn('${s.name}')">测试连接</button>
+          </div>
+          <span class="hint">${s.name} 实际监听的地址，建议只绑 127.0.0.1</span>
+        </div>
+        <div class="field">
+          <span class="label">转发监听</span>
+          <div class="input-row">
+            <select class="input host"><option>0.0.0.0</option><option>127.0.0.1</option></select>
+            <span class="colon">:</span>
+            <input class="input mono port" value="${s.port}" data-dirty>
+          </div>
+          <span class="hint">局域网用户访问这个地址；0.0.0.0 表示对外开放</span>
+        </div>
+      </div>
+      <div class="inline-hint">
+        <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+        当前对外地址 <code>${s.lan}</code>
+      </div>
+      <div class="warn-strip">
+        <svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 17.6A1.8 1.8 0 0 0 4 20.3h16a1.8 1.8 0 0 0 1.6-2.7L13.7 3.9a1.9 1.9 0 0 0-3.4 0Z"/></svg>
+        修改监听地址或端口会立即重绑，该端口上的在途连接将断开。
+      </div>
+    </article>
+
+    <article class="card col-6">
+      <div class="card-head"><h3>健康检查</h3></div>
+      <div class="grid-2" style="gap:12px">
+        <label class="field"><span class="label">请求路径</span><input class="input mono" value="${s.healthPath}" data-dirty></label>
+        <label class="field"><span class="label">间隔 (秒)</span><input class="input mono" value="${s.healthInterval}" data-dirty></label>
+      </div>
+      <span class="hint" style="margin-top:8px">连续 3 次失败标记为离线；离线时请求直接返回 502</span>
+    </article>
+
+    <article class="card col-6">
+      <div class="card-head"><h3>占用判定</h3><span class="hint">命中任一条即视为正在使用 GPU</span></div>
+      <div class="grid-3" style="gap:10px">
+        <label class="field"><span class="label">路径</span><input class="input mono" value="${s.busyPath}" data-dirty></label>
+        <label class="field"><span class="label">JSON Pointer</span><input class="input mono" value="${s.busyPtr}" data-dirty></label>
+        <label class="field"><span class="label">期望</span>
+          <select><option>${s.busyExpect}</option><option>非空</option></select></label>
+      </div>
+      <span class="hint" style="margin-top:8px">ComfyUI 可再加一条 <code>/queue_pending</code>，任一非空都算忙</span>
+    </article>
+
+    <article class="card col-12">
+      <div class="card-head"><h3>释放显存</h3><span class="hint">切换前执行，执行完必须等显存回到阈值以下</span></div>
+      <div class="radio-cards">
+        ${rc('builtin','内置适配器','按服务类型自动卸载模型，无需配置')}
+        ${rc('http','自定义 HTTP','调用指定接口，适合非标准服务')}
+        ${rc('shell','Shell 命令','执行本地命令，如 systemctl stop')}
+      </div>
+      <div class="plan">
+        <div class="plan-title">执行计划 · 内置适配器</div>
+        ${s.plan.map((p,i) => `<div class="plan-step"><span class="n">${i+1}</span><span>${p}</span></div>`).join('')}
+      </div>
+      <div class="plan-actions">
+        <button class="btn btn-sm" data-modal="dryrun">试运行</button>
+        <button class="btn btn-sm btn-danger" data-modal="release">立即释放</button>
+      </div>
+    </article>
+
+    <details class="fold col-12">
+      <summary>唤醒指令 <span class="badge badge-muted">可选</span>
+        <span class="hint">仅在释放方式为“停止进程”时需要</span>
+        <svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 6 6 6-6 6"/></svg>
+      </summary>
+      <div class="fold-body">
+        <div class="grid-2">
+          <label class="field"><span class="label">启动命令</span>
+            <input class="input mono" placeholder="sudo systemctl start comfyui" data-dirty></label>
+          <label class="field"><span class="label">就绪探测</span>
+            <div class="input-row">
+              <input class="input mono" placeholder="/system_stats" style="flex:1" data-dirty>
+              <input class="input mono port" placeholder="90s">
+            </div>
+          </label>
+        </div>
+        <span class="hint" style="margin-top:8px">指令执行后轮询探测路径，就绪才转发第一个请求；需要免密 sudo</span>
+      </div>
+    </details>
+
+    <article class="card col-12">
+      <div class="card-head"><h3>租约</h3></div>
+      <div class="grid-3">
+        <label class="field"><span class="label">空闲释放覆盖 (秒)</span>
+          <input class="input mono" placeholder="留空使用全局 120" data-dirty></label>
+        <div class="field"><span class="label">当前有效值</span>
+          <div class="readonly"><span class="mono" style="font-size:12.5px">120s · 全局</span></div>
+        </div>
+        <div class="field"><span class="label">优先级</span>
+          <select><option>普通</option><option>高</option></select></div>
+      </div>
+    </article>
+  </div>`;
+
+  document.querySelectorAll('#svc-host .rc').forEach(el => {
+    el.addEventListener('click', () => {
+      document.querySelectorAll('#svc-host .rc').forEach(x => x.classList.remove('active'));
+      el.classList.add('active');
+      markDirty();
+    });
+  });
+  document.querySelectorAll('#svc-host [data-dirty]').forEach(el => {
+    el.addEventListener('input', markDirty);
+    el.addEventListener('change', markDirty);
+  });
+}
+
+document.querySelectorAll('#svc-tabs button').forEach(b => {
+  b.addEventListener('click', () => renderService(b.dataset.svc));
+});
+
+/* ---------------- dirty state ---------------- */
+let dirty = false;
+function markDirty(){ dirty = true; document.getElementById('dirty-bar').classList.add('show'); }
+function save(){ dirty = false; document.getElementById('dirty-bar').classList.remove('show'); toast('已保存并应用 · 监听端口已重绑'); }
+function discard(){ dirty = false; document.getElementById('dirty-bar').classList.remove('show'); renderService(currentSvc); toast('已放弃修改'); }
+
+/* ---------------- modal ---------------- */
+const modal = document.getElementById('modal');
+function openModal(title, body, foot){
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').innerHTML = body;
+  document.getElementById('modal-foot').innerHTML = foot;
+  modal.classList.add('open');
+}
+function closeModal(){ modal.classList.remove('open'); }
+modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+const MODALS = {
+  release: () => openModal('立即释放显存', `
+    <p style="margin:0 0 12px;color:var(--muted);font-size:12.5px">
+      将执行 <b style="color:var(--text)">ComfyUI</b> 的释放流程，并等待显存回到阈值以下。
+      正在运行的任务会被中断。</p>
+    <div class="code">POST http://127.0.0.1:18188/free
+{"unload_models": true, "free_memory": true}
+
+→ 轮询 nvidia-smi（300ms）
+→ 等待两卡占用 ≤ 1024 MB，最多 30s</div>`,
+    `<button class="btn btn-sm btn-ghost" onclick="closeModal()">取消</button>
+     <button class="btn btn-sm btn-danger" onclick="closeModal();toast('已释放 ComfyUI 显存 · 2.8s')">确认释放</button>`),
+
+  switch: () => openModal('强制切换到 ComfyUI', `
+    <p style="margin:0 0 12px;color:var(--muted);font-size:12.5px">
+      Ollama 有 <b style="color:var(--text)">2</b> 个活动请求，强制切换会导致它们的流式输出中断。</p>
+    <div class="code">持有者  Ollama · 192.168.1.23
+活动流  2
+释放    17.3 GB（两卡）</div>`,
+    `<button class="btn btn-sm btn-ghost" onclick="closeModal()">取消</button>
+     <button class="btn btn-sm btn-primary" onclick="closeModal();toast('正在切换，预计 6s')">确认切换</button>`),
+
+  dryrun: () => openModal('试运行 · 仅预览', `
+    <p style="margin:0 0 12px;color:var(--muted);font-size:12.5px">不会发送任何请求，只展示切换时将执行的步骤。</p>
+    <div class="code">1  GET  http://127.0.0.1:21434/api/ps
+   → {"models":[{"name":"qwen3.8-27b:latest"}]}
+
+2  POST http://127.0.0.1:21434/api/generate
+   {"model":"qwen3.8-27b:latest","keep_alive":0}
+
+3  nvidia-smi --query-gpu=memory.used --format=csv
+   GPU0 10243 MiB → 目标 ≤ 1024 MiB
+   GPU1  7168 MiB → 目标 ≤ 1024 MiB
+
+4  超时 30s · 重试 2 次 · 失败中止切换</div>`,
+    `<button class="btn btn-sm btn-primary" onclick="closeModal()">关闭</button>`)
+};
+
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-modal]');
+  if (btn && MODALS[btn.dataset.modal]) MODALS[btn.dataset.modal]();
+});
+
+/* ---------------- toast / test ---------------- */
+function toast(msg){
+  const box = document.getElementById('toast');
+  const el = document.createElement('div');
+  el.className = 't';
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+function testConn(name){
+  toast('正在连接 ' + name + ' …');
+  setTimeout(() => toast('连接成功 · ' + name + ' · 12 ms'), 700);
+}
+
+/* ---------------- init ---------------- */
+renderRoute();
+renderService('ollama');
+</script>
+</body>
+</html>
