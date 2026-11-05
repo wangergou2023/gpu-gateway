@@ -557,7 +557,7 @@ function discard() {
 
       <span v-if="errors.busy" class="err">{{ errors.busy }}</span>
 
-      <span class="hint" style="display: block; margin-top: 10px">
+      <span class="hint" style="display: block; margin-top: 12px; max-width: 64ch">
         显存是否被占是另一件事，由适配器自动判断：Ollama 看
         <code>/api/ps</code>，ComfyUI 看进程显存。持有显存但没在跑，可以直接卸载。
       </span>
@@ -588,7 +588,7 @@ function discard() {
         </label>
       </div>
 
-      <div v-if="draft.release.mode === 'http' && draft.release.http" class="grid-3" style="margin-top: 14px">
+      <div v-if="draft.release.mode === 'http' && draft.release.http" class="grid-3" style="margin-top: 16px">
         <label class="field">
           <span class="label">方法</span>
           <select v-model="draft.release.http.method">
@@ -619,7 +619,7 @@ function discard() {
         </label>
       </div>
 
-      <div v-if="draft.release.mode === 'shell' && draft.release.shell" class="grid-2" style="margin-top: 14px">
+      <div v-if="draft.release.mode === 'shell' && draft.release.shell" class="grid-2" style="margin-top: 16px">
         <label class="field">
           <span class="label">命令</span>
           <input
@@ -672,7 +672,7 @@ function discard() {
         }}，未完成的结果会丢失。
       </div>
 
-      <div class="grid-3" style="margin-top: 14px">
+      <div class="grid-3" style="margin-top: 16px">
         <label class="field">
           <span class="label">超时 (秒)</span>
           <input
@@ -729,7 +729,7 @@ function discard() {
         <div class="field">
           <span class="label">当前有效值</span>
           <div class="readonly">
-            <span class="mono" style="font-size: 12.5px">{{ effectiveIdle }}s</span>
+            <span class="mono">{{ effectiveIdle }}s</span>
             <span class="hint">{{ draft.lease.idleReleaseSec === null ? '全局' : '仅此服务' }}</span>
           </div>
         </div>

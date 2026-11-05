@@ -41,7 +41,7 @@ const uiAddress = computed(() => (config.value ? `${config.value.ui.host}:${conf
 
     <div>
       <div class="nav-label">管理</div>
-      <nav class="nav" style="margin-top: 7px">
+      <nav class="nav">
         <RouterLink
           v-for="item in items"
           :key="item.to"
