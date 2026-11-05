@@ -4,11 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import locale
 import os
+import subprocess
+import sys
 import time
 from typing import Any
 
 import aiohttp
+
+IS_WIN = sys.platform == "win32"
+
+
+def _decode_output(raw: bytes) -> str:
+    """Windows 的 cmd 输出是本地代码页（中文系统为 GBK），Linux 是 UTF-8。"""
+    for encoding in ("utf-8", locale.getpreferredencoding(False) or "utf-8"):
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 class BackendError(RuntimeError):
@@ -112,18 +127,34 @@ class BackendClient:
         env: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         full_env = {**os.environ, **env} if env else None
+
+        # Windows: 不传 CREATE_NO_WINDOW 会在每次执行命令时弹出黑色 cmd 窗口
+        kwargs: dict[str, Any] = {}
+        if IS_WIN:
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=cwd or None,
             env=full_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **kwargs,
         )
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
         except asyncio.TimeoutError:
-            process.kill()
+            if IS_WIN:
+                # Windows 上 process.kill() 只杀 cmd.exe 本身，子进程树不终止；
+                # taskkill /F /T 可以递归结束整棵进程树
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    capture_output=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            else:
+                process.kill()
             await process.communicate()
             raise BackendError(f"命令超时: {command}") from None
-        output = (stdout + stderr).decode(errors="ignore").strip()
+        output = _decode_output(stdout + stderr).strip()
         return process.returncode or 0, output

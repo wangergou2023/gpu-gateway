@@ -3,24 +3,102 @@
 from __future__ import annotations
 
 import asyncio
+import locale
 import pathlib
 import subprocess
+import sys
 from typing import Any
+
+IS_WIN = sys.platform == "win32"
+
+# Windows 下 nvidia-smi 常不在 PATH 里（默认装在 System32 或 Program Files\NVIDIA Corporation\NVSMI）
+_NVSMI_FALLBACKS = (
+    r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+    r"C:\Windows\System32\nvidia-smi.exe",
+)
+
+
+def _decode(raw: bytes) -> str:
+    """nvidia-smi 在 Windows 上按 ANSI 代码页输出，Linux 上是 UTF-8。"""
+    for encoding in ("utf-8", locale.getpreferredencoding(False) or "utf-8"):
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _nvidia_smi() -> str:
+    import shutil
+
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    if IS_WIN:
+        for candidate in _NVSMI_FALLBACKS:
+            if pathlib.Path(candidate).exists():
+                return candidate
+    return "nvidia-smi"
 
 
 def _run(args: list[str]) -> str:
-    result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+    try:
+        result = subprocess.run(
+            [_nvidia_smi(), *args],
+            capture_output=True,
+            timeout=10,
+            # Windows 下不加 CREATE_NO_WINDOW 会闪黑框；每次采样都起一个进程，很显眼
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except FileNotFoundError:
+        raise RuntimeError("未找到 nvidia-smi，请确认已安装 NVIDIA 驱动并在 PATH 中") from None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"nvidia-smi 执行失败: {exc}") from exc
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"nvidia-smi 退出码 {result.returncode}")
-    return result.stdout
+        message = _decode(result.stderr).strip() or f"nvidia-smi 退出码 {result.returncode}"
+        raise RuntimeError(message)
+    return _decode(result.stdout)
+
+
+def _command_line(pid: int) -> str:
+    """取进程命令行；Linux 读 /proc，Windows 走 psutil。取不到返回空串。"""
+    if not IS_WIN:
+        try:
+            raw = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return ""
+        return raw.replace(b"\0", b" ").decode(errors="ignore")
+
+    try:
+        import psutil
+    except ImportError:
+        return ""
+
+    try:
+        process = psutil.Process(pid)
+    except Exception:  # noqa: BLE001 - 进程已退出
+        return ""
+    try:
+        parts = process.cmdline()
+        if parts:
+            return " ".join(parts)
+    except Exception:  # noqa: BLE001 - 其它用户/服务账户的进程读命令行会 AccessDenied
+        pass
+    # 退回可执行文件路径，再退回进程名（name 对受保护进程通常也能读）
+    for getter in (process.exe, process.name):
+        try:
+            value = getter()
+        except Exception:  # noqa: BLE001
+            continue
+        if value:
+            return value
+    return ""
 
 
 def _classify(pid: int) -> str:
-    try:
-        raw = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
+    command = _command_line(pid).lower()
+    if not command:
         return "system"
-    command = raw.replace(b"\0", b" ").decode(errors="ignore").lower()
     if "ollama" in command:
         return "ollama"
     if "comfyui" in command:
@@ -31,7 +109,6 @@ def _classify(pid: int) -> str:
 def _sample_sync(devices: list[int]) -> list[dict[str, Any]]:
     gpu_rows = _run(
         [
-            "nvidia-smi",
             "--query-gpu=index,uuid,name,memory.total,memory.used",
             "--format=csv,noheader,nounits",
         ]
@@ -54,7 +131,6 @@ def _sample_sync(devices: list[int]) -> list[dict[str, Any]]:
     try:
         app_rows = _run(
             [
-                "nvidia-smi",
                 "--query-compute-apps=gpu_uuid,pid,used_memory",
                 "--format=csv,noheader,nounits",
             ]
@@ -67,6 +143,7 @@ def _sample_sync(devices: list[int]) -> list[dict[str, Any]]:
         if len(parts) < 3:
             continue
         uuid, pid_raw, memory = parts[0], parts[1], parts[2]
+        # Windows 的 WDDM 驱动多半不给按进程的显存占用，整行都是 [N/A]，跳过即可
         if pid_raw in ("[N/A]", "") or memory in ("[N/A]", ""):
             continue
         idx = uuid_to_index.get(uuid)

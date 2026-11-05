@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import sys
 from typing import Any
 
 
@@ -86,9 +87,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+def _default_config_dir() -> pathlib.Path:
+    """跨平台配置目录：Windows 用 %APPDATA%，其它保留 ~/.config。"""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return pathlib.Path(appdata) / "gpu-gateway"
+        return pathlib.Path.home() / "AppData" / "Roaming" / "gpu-gateway"
+    return pathlib.Path.home() / ".config" / "gpu-gateway"
+
+
 def default_config_path() -> pathlib.Path:
-    raw = os.environ.get("GPU_GATEWAY_CONFIG", "~/.config/gpu-gateway/config.json")
-    return pathlib.Path(raw).expanduser()
+    raw = os.environ.get("GPU_GATEWAY_CONFIG")
+    if raw:
+        return pathlib.Path(raw).expanduser()
+    return _default_config_dir() / "config.json"
 
 
 def _validate(cfg: dict[str, Any]) -> None:
@@ -134,7 +147,7 @@ class ConfigStore:
             self._write(data)
             return data
         try:
-            data = json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ConfigError(f"读取配置失败: {exc}") from exc
         for service in data["services"]:
@@ -149,7 +162,7 @@ class ConfigStore:
 
     def _write(self, data: dict[str, Any]) -> None:
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
 
     def save(self, data: dict[str, Any]) -> dict[str, Any]:

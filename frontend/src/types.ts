@@ -161,6 +161,8 @@ export interface GatewayState {
   events: LogEntry[]
   switchDurations: number[]
   uptimeSec: number
+  /** 后端运行的操作系统：windows 或 linux */
+  platform?: 'windows' | 'linux'
 }
 
 export interface StartResult {

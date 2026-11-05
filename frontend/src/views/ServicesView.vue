@@ -128,12 +128,29 @@ const envText = computed({
 })
 
 const startExample = computed(() => {
+  const isWindows = state.value?.platform === 'windows'
   if (draft.value?.adapter === 'comfyui') {
+    if (isWindows) {
+      return {
+        command: 'powershell -NoProfile -Command "Start-Process python -ArgumentList \'main.py\',\'--listen\',\'0.0.0.0\' -WindowStyle Hidden"',
+        cwd: 'C:\\ComfyUI',
+        readyPath: '/system_stats',
+        timeoutSec: 120,
+      }
+    }
     return {
       command: './run.sh --host 0.0.0.0',
       cwd: '/home/yourname/ComfyUI',
       readyPath: '/system_stats',
       timeoutSec: 120,
+    }
+  }
+  if (isWindows) {
+    return {
+      command: 'powershell -NoProfile -Command "Start-Process \'ollama\' -ArgumentList \'serve\' -WindowStyle Hidden"',
+      cwd: '',
+      readyPath: '/api/version',
+      timeoutSec: 90,
     }
   }
   return {
@@ -422,7 +439,7 @@ function discard() {
             <span class="label">启动命令</span>
             <input v-model="draft.wake.command" class="input mono" :placeholder="startExample.command" />
             <span class="hint">
-              命令必须自己后台运行并立刻返回：systemctl start、nohup … &、run.sh（不带 --fg）
+              命令必须自己后台运行并立刻返回；Windows 用 Start-Process -WindowStyle Hidden；Linux 用 systemctl start 或 nohup … &
             </span>
           </label>
           <label class="field">
@@ -464,7 +481,7 @@ function discard() {
             {{ starting ? '启动中…' : '立即启动' }}
           </button>
           <button class="btn btn-sm" type="button" @click="applyStartExample">填入示例</button>
-          <span class="hint">需要 sudo 的命令请先配免密 sudoers，否则会失败</span>
+          <span class="hint">Windows 请确认运行账号有相应权限；Linux 若需要 sudo，请先配免密 sudoers</span>
         </div>
       </div>
     </details>
@@ -609,13 +626,13 @@ function discard() {
             v-model="draft.release.shell.command"
             class="input mono"
             :class="{ invalid: errors.shellCommand }"
-            placeholder="sudo systemctl stop comfyui"
+            placeholder="Windows: taskkill /F /IM ollama.exe ; Linux: sudo systemctl stop comfyui"
           />
           <span v-if="errors.shellCommand" class="err">{{ errors.shellCommand }}</span>
         </label>
         <label class="field">
           <span class="label">工作目录（可选）</span>
-          <input v-model="draft.release.shell.cwd" class="input mono" placeholder="/home/yourname/ComfyUI" />
+          <input v-model="draft.release.shell.cwd" class="input mono" placeholder="C:\ComfyUI (Windows) 或 /home/yourname/ComfyUI (Linux)" />
         </label>
       </div>
 

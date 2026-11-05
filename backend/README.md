@@ -12,6 +12,15 @@ GPU_GATEWAY_CONFIG=backend/config.dev.json \
   backend/.venv/bin/python backend/run.py
 ```
 
+Windows（PowerShell）：
+
+```powershell
+cd ~\gpu-gateway
+backend\.venv\Scripts\python.exe backend\run.py --config backend\config.dev.json
+# 或直接用启停脚本
+.\gateway.ps1 start
+```
+
 - 管理界面：<http://127.0.0.1:9000>
 - 代理入口：`11435`（Ollama）、`8189`（ComfyUI）；配置里默认绑 `127.0.0.1`，要在局域网访问就在服务配置页把监听地址改成 `0.0.0.0`
 - 真实服务完全不动，只是多了一层代理
@@ -35,13 +44,15 @@ GPU_GATEWAY_CONFIG=backend/config.dev.json \
 默认配置已经按这个拓扑写好（后端 21434/18188，监听 11434/8188），改完 systemd 后直接
 `backend/run.py` 即可。**注意不要配置成 backend == listen，否则代理会指向自己。**
 
+Windows 上的对应改法（`OLLAMA_HOST` 系统环境变量、ComfyUI 的 `--listen/--port`、任务计划程序开机自启）见 [../deploy/windows.md](../deploy/windows.md)。
+
 ## 结构
 
 ```
-run.py              入口
-app/config.py       配置加载/校验/原子写
+run.py              入口（--config / --log）
+app/config.py       配置加载/校验/原子写（Linux ~/.config，Windows %APPDATA%）
 app/events.py       事件日志（内存，200 条）
-app/gpu.py          nvidia-smi 采样 + 按 /proc/<pid>/cmdline 归因
+app/gpu.py          nvidia-smi 采样 + 进程归因（Linux 读 /proc，Windows 用 psutil）
 app/clients.py      健康检查、/api/ps、/queue、释放/中断/清队列、Shell
 app/lease.py        租约状态机（单持有者、排队、空闲释放、强制切换）
 app/runtime.py      状态聚合、释放执行、唤醒、给 UI 的快照
@@ -64,7 +75,7 @@ app/server.py       管理 API、静态 UI、代理监听与热重绑
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/state` | 租约、队列、服务运行态、GPU、事件 |
+| GET | `/api/state` | 租约、队列、服务运行态、GPU、事件、`platform`（windows/linux） |
 | GET/PUT | `/api/config` | 读取 / 保存并热重绑代理端口 |
 | POST | `/api/services/{id}/test` | 连通性测试 |
 | POST | `/api/services/{id}/start` | 执行启动命令并等待就绪 |
@@ -102,6 +113,16 @@ app/server.py       管理 API、静态 UI、代理监听与热重绑
   "cwd": "",
   "readyPath": "/api/version",
   "timeoutSec": 90
+}
+```
+
+Windows 上命令由 `cmd.exe` 执行，要后台启动用 `Start-Process -WindowStyle Hidden`（`start /b` 会阻塞到子进程退出）：
+
+```jsonc
+"wake": {
+  "command": "powershell -NoProfile -Command \"Start-Process python -ArgumentList 'main.py','--listen','127.0.0.1','--port','18188' -WorkingDirectory 'C:\\ComfyUI' -WindowStyle Hidden\"",
+  "readyPath": "/system_stats",
+  "timeoutSec": 120
 }
 ```
 

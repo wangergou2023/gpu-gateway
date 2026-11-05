@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import time
 from typing import Any
 
@@ -32,6 +33,7 @@ class Runtime:
         self._poll_task: asyncio.Task | None = None
         self.busy_until: dict[str, float] = {}
         self._start_locks: dict[str, asyncio.Lock] = {}
+        self._gpu_error: str | None = None
 
     # ---------------------------------------------------------------- life
     async def start(self) -> None:
@@ -79,7 +81,8 @@ class Runtime:
     async def refresh(self, force_health: bool = False) -> None:
         assert self.client is not None
         cfg = self.store.data
-        self.gpus = await gpu.sample(cfg["gpu"]["devices"])
+        # 显存采样失败不影响健康检查和管理界面；只在错误变化时记一次日志
+        self.gpus = await self._safe_sample()
 
         for service in cfg["services"]:
             sid = service["id"]
@@ -126,6 +129,19 @@ class Runtime:
             return (data.get("system") or {}).get("comfyui_version")
         return None
 
+    async def _safe_sample(self) -> list[dict]:
+        """采样 GPU 显存；nvidia-smi 不可用时返回空列表而不抛异常。"""
+        devices = self.store.data["gpu"]["devices"]
+        try:
+            result = await gpu.sample(devices)
+            self._gpu_error = None
+            return result
+        except (RuntimeError, ValueError, IndexError) as exc:
+            if str(exc) != getattr(self, "_gpu_error", None):
+                self.log("ERROR", "gateway", f"显存采样失败: {exc}")
+            self._gpu_error = str(exc)
+            return []  # 采样失败时不使用旧数据作显存安全决策
+
     # ---------------------------------------------------------------- predicates
     def is_busy(self, sid: str | None) -> bool:
         if not sid:
@@ -155,11 +171,10 @@ class Runtime:
 
     async def vram_ready(self, need: int = 2) -> bool:
         threshold = int(self.store.data["gpu"]["freeBelowMiB"])
-        devices = self.store.data["gpu"]["devices"]
         streak = 0
         for _ in range(need + 1):
-            self.gpus = await gpu.sample(devices)
-            if all(item["usedMiB"] <= threshold for item in self.gpus):
+            self.gpus = await self._safe_sample()
+            if self.gpus and all(item["usedMiB"] <= threshold for item in self.gpus):
                 streak += 1
                 if streak >= need:
                     return True
@@ -243,7 +258,7 @@ class Runtime:
                 self.log("WARN", sid, "等待任务结束超时，放弃释放")
                 return {"ok": False, "freedMiB": 0, "durationMs": 0, "error": "busy timeout"}
 
-        before = gpu.total_used(await gpu.sample(self.store.data["gpu"]["devices"]))
+        before = gpu.total_used(await self._safe_sample())
         started = time.monotonic()
         mode = service["release"]["mode"]
 
@@ -318,8 +333,8 @@ class Runtime:
         deadline = time.monotonic() + timeout
         streak = 0
         while time.monotonic() < deadline:
-            self.gpus = await gpu.sample(self.store.data["gpu"]["devices"])
-            if all(item["usedMiB"] <= threshold for item in self.gpus):
+            self.gpus = await self._safe_sample()
+            if self.gpus and all(item["usedMiB"] <= threshold for item in self.gpus):
                 streak += 1
                 if streak >= 2:
                     return True
@@ -475,4 +490,5 @@ class Runtime:
             "events": self.events.snapshot(),
             "switchDurations": lease["switchDurations"],
             "uptimeSec": int(time.time() - self.started_at),
+            "platform": "windows" if sys.platform == "win32" else "linux",
         }
