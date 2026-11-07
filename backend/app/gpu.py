@@ -106,7 +106,25 @@ def _classify(pid: int) -> str:
     return "system"
 
 
-def _sample_sync(devices: list[int]) -> list[dict[str, Any]]:
+def _wanted(devices: Any) -> set[int] | None:
+    """``None`` = 使用全部显卡。
+
+    空数组 / "auto" / "all" 都表示自动 —— 换机器时不用再去数有几张卡。
+    """
+    if devices is None or isinstance(devices, str):
+        return None
+    if isinstance(devices, bool):
+        return None
+    if isinstance(devices, int):
+        return {devices}
+    try:
+        wanted = {int(item) for item in devices}
+    except (TypeError, ValueError):
+        return None
+    return wanted or None
+
+
+def _sample_sync(devices: Any) -> list[dict[str, Any]]:
     gpu_rows = _run(
         [
             "--query-gpu=index,uuid,name,memory.total,memory.used",
@@ -157,7 +175,10 @@ def _sample_sync(devices: list[int]) -> list[dict[str, Any]]:
         gpu = gpus[idx]
         gpu["byService"][owner] = gpu["byService"].get(owner, 0) + used
 
-    selected = [gpus[idx] for idx in sorted(gpus) if idx in devices]
+    wanted = _wanted(devices)
+    selected = [
+        gpus[idx] for idx in sorted(gpus) if wanted is None or idx in wanted
+    ]
     for gpu in selected:
         service_total = sum(
             amount for owner, amount in gpu["byService"].items() if owner != "system"
@@ -166,7 +187,7 @@ def _sample_sync(devices: list[int]) -> list[dict[str, Any]]:
     return selected
 
 
-async def sample(devices: list[int]) -> list[dict[str, Any]]:
+async def sample(devices: Any) -> list[dict[str, Any]]:
     return await asyncio.to_thread(_sample_sync, devices)
 
 

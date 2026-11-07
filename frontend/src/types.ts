@@ -85,6 +85,7 @@ export interface UiConfig {
 }
 
 export interface GpuConfig {
+  /** 参与互斥的显卡序号；留空表示自动使用全部显卡（换机器不用改配置） */
   devices: number[]
   freeBelowMiB: number
   pollMs: number

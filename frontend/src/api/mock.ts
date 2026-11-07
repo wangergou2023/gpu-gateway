@@ -25,7 +25,7 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const DEFAULT_CONFIG: AppConfig = {
   version: 1,
   ui: { host: '127.0.0.1', port: 9000, authToken: '' },
-  gpu: { devices: [0, 1], freeBelowMiB: 1024, pollMs: 300 },
+  gpu: { devices: [], freeBelowMiB: 1024, pollMs: 300 },
   lease: {
     idleReleaseSec: 120,
     maxWaitSec: 90,

@@ -30,6 +30,31 @@ watch(
 
 const gpus = computed(() => state.value?.gpus ?? [])
 
+/** 空数组 = 自动使用全部显卡 */
+const selectedDevices = computed<number[]>(() => {
+  const chosen = draft.value?.gpu.devices ?? []
+  return chosen.length ? chosen : gpus.value.map((gpu) => gpu.index)
+})
+
+function toggleDevice(index: number) {
+  if (!draft.value) return
+  const all = gpus.value.map((gpu) => gpu.index)
+  const current = selectedDevices.value
+  const next = current.includes(index)
+    ? current.filter((item) => item !== index)
+    : [...current, index].sort((a, b) => a - b)
+  if (!next.length) {
+    toast('至少要留一张显卡参与互斥')
+    return
+  }
+  // 全选等价于「自动」：存空数组，换机器时不用再改配置
+  draft.value.gpu.devices = next.length === all.length ? [] : next
+}
+
+function useAllDevices() {
+  if (draft.value) draft.value.gpu.devices = []
+}
+
 const dirty = computed(() => {
   if (!draft.value || !config.value) return false
   return (
@@ -127,19 +152,39 @@ async function onFile(event: Event) {
     <article class="card col-12">
       <div class="card-head">
         <h3>GPU 与显存</h3>
-        <span class="hint">{{ draft.gpu.devices.length }} 张卡一起参与互斥</span>
+        <span class="hint">
+          {{
+            draft.gpu.devices.length
+              ? `${draft.gpu.devices.length} 张卡一起参与互斥`
+              : '自动 · 全部显卡参与互斥'
+          }}
+        </span>
       </div>
       <div class="grid-2">
         <div class="field">
-          <span class="label">参与互斥的显卡</span>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px">
+            <span class="label">参与互斥的显卡</span>
+            <button
+              class="btn btn-sm"
+              type="button"
+              :disabled="!draft.gpu.devices.length"
+              @click="useAllDevices"
+            >
+              自动 · 全部
+            </button>
+          </div>
           <div class="radio-cards" style="grid-template-columns: 1fr 1fr">
             <label
               v-for="gpu in gpus"
               :key="gpu.index"
               class="rc"
-              :class="{ active: draft.gpu.devices.includes(gpu.index) }"
+              :class="{ active: selectedDevices.includes(gpu.index) }"
             >
-              <input v-model="draft.gpu.devices" type="checkbox" :value="gpu.index" />
+              <input
+                type="checkbox"
+                :checked="selectedDevices.includes(gpu.index)"
+                @change="toggleDevice(gpu.index)"
+              />
               <div class="rc-title">GPU {{ gpu.index }} · {{ gpu.name }}</div>
               <div class="rc-desc">{{ fmtGB(gpu.totalMiB) }} · cuda:{{ gpu.index }}</div>
             </label>

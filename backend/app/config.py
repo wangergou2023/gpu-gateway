@@ -16,7 +16,7 @@ class ConfigError(ValueError):
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": 1,
     "ui": {"host": "127.0.0.1", "port": 9000, "authToken": ""},
-    "gpu": {"devices": [0, 1], "freeBelowMiB": 2048, "pollMs": 300},
+    "gpu": {"devices": [], "freeBelowMiB": 2048, "pollMs": 300},
     "lease": {
         "idleReleaseSec": 120,
         "maxWaitSec": 300,
@@ -104,10 +104,39 @@ def default_config_path() -> pathlib.Path:
     return _default_config_dir() / "config.json"
 
 
+def _normalize_gpu_devices(cfg: dict[str, Any]) -> None:
+    """把 gpu.devices 归一成 int 数组，空数组表示「自动使用全部显卡」。
+
+    允许手写成 "auto" / null / 单个数字，省得用户去数机器上有几张卡。
+    """
+    gpu = cfg.setdefault("gpu", {})
+    devices = gpu.get("devices")
+    if isinstance(devices, str):
+        # "auto" / "all" / "" 都按自动处理；其它值忽略
+        devices = []
+    elif isinstance(devices, bool):
+        devices = []
+    elif isinstance(devices, int):
+        devices = [devices]
+    elif not isinstance(devices, list):
+        devices = []
+
+    cleaned: list[int] = []
+    for item in devices:
+        try:
+            index = int(item)
+        except (TypeError, ValueError):
+            continue
+        if index >= 0:
+            cleaned.append(index)
+    gpu["devices"] = sorted(set(cleaned))
+
+
 def _validate(cfg: dict[str, Any]) -> None:
     for key in ("ui", "gpu", "lease", "services"):
         if key not in cfg:
             raise ConfigError(f"缺少字段: {key}")
+    _normalize_gpu_devices(cfg)
     if not isinstance(cfg["services"], list) or not cfg["services"]:
         raise ConfigError("services 不能为空")
 
@@ -131,8 +160,9 @@ def _validate(cfg: dict[str, Any]) -> None:
         if not backend.startswith(("http://", "https://")):
             raise ConfigError(f"{sid} 后端地址需以 http(s):// 开头")
 
-    if not cfg["gpu"].get("devices"):
-        raise ConfigError("至少选择一张显卡")
+    # devices 已被 _normalize_gpu_devices 归一；空数组 = 自动使用全部显卡
+    if not isinstance(cfg["gpu"].get("devices"), list):
+        raise ConfigError("gpu.devices 必须是显卡序号数组（留空表示自动使用全部显卡）")
 
 
 class ConfigStore:
