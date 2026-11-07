@@ -18,24 +18,26 @@ PROD_CONFIG="${HOME}/.config/gpu-gateway/config.json"
 CONFIG="${GPU_GATEWAY_CONFIG:-$DEV_CONFIG}"
 FOREGROUND=0
 BUILD=0
+NOBUILD=0
 
 usage() {
   cat <<EOF
 用法: ./gateway.sh <命令> [选项]
 
 命令:
-  start        启动（默认后台）
+  start        启动（前端产物缺失或过期会自动构建）
   stop         停止
   restart      重启
   status       查看状态
   logs         跟踪日志
-  build        按 http 模式重新构建前端
+  build        重新构建前端（首次会自动装依赖）
 
 选项:
   --prod                 使用生产配置 $PROD_CONFIG
   --config <path>        指定配置文件
   --foreground, --fg     前台运行
-  --build                启动前先构建前端
+  --build                强制重建前端
+  --no-build             跳过前端构建（纯 API 或排障时用）
 
 示例:
   ./gateway.sh start
@@ -54,6 +56,7 @@ while [[ $# -gt 0 ]]; do
     --config=*) CONFIG="${1#*=}" ;;
     --foreground|--fg) FOREGROUND=1 ;;
     --build) BUILD=1 ;;
+    --no-build) NOBUILD=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage; exit 1 ;;
   esac
@@ -83,7 +86,7 @@ sys.path.insert(0, "backend")
 from app.config import DEFAULT_CONFIG
 
 cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-cfg["ui"] = {"host": "127.0.0.1", "port": 9000, "authToken": ""}
+cfg["ui"] = {"host": "0.0.0.0", "port": 9000, "authToken": ""}
 for service in cfg["services"]:
     service["listen"] = {
         "host": "127.0.0.1",
@@ -114,11 +117,35 @@ PY
 print_summary() {
   "$PY" - "$CONFIG" <<'PY' 2>/dev/null || true
 import json
+import subprocess
 import sys
+
 cfg = json.load(open(sys.argv[1]))
 ui = cfg["ui"]
-host = "127.0.0.1" if ui["host"] in ("0.0.0.0", "") else ui["host"]
-print(f"  管理界面  http://{host}:{ui['port']}")
+bind = ui["host"] or "127.0.0.1"
+
+
+def lan_ips() -> list:
+    """所有非回环 IPv4。机器有多块网卡时，别猜用户从哪个网段访问。"""
+    try:
+        out = subprocess.run(
+            ["hostname", "-I"], capture_output=True, text=True, timeout=3
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [ip for ip in out.split() if ip and not ip.startswith("127.") and ":" not in ip]
+
+
+if bind in ("0.0.0.0", "::"):
+    print(f"  管理界面  http://127.0.0.1:{ui['port']}")
+    ips = lan_ips()
+    if ips:
+        urls = "  ".join(f"http://{ip}:{ui['port']}" for ip in ips)
+        print(f"            {urls}  (监听 {bind}，局域网可访问)")
+    else:
+        print(f"            监听 {bind}，但取不到局域网地址")
+else:
+    print(f"  管理界面  http://{bind}:{ui['port']}")
 for service in cfg["services"]:
     print(f"  {service['name']:<7}  {service['listen']['host']}:{service['listen']['port']}  →  {service['backend']}")
 PY
@@ -140,29 +167,74 @@ find_pid() {
   fi
 }
 
-do_build() {
-  if [[ ! -d "$ROOT/frontend/node_modules" ]]; then
-    echo "✗ frontend/node_modules 不存在，先执行: cd frontend && npm install" >&2
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# 首次运行自动装依赖；有 lock 就用 npm ci（不改 package-lock.json）
+ensure_frontend_deps() {
+  if [[ -d "$ROOT/frontend/node_modules" ]]; then
+    return 0
+  fi
+  if ! have_cmd npm; then
+    echo "✗ 没有 npm，无法构建前端；装 Node.js 后重试，或用 --no-build 跳过" >&2
     return 1
   fi
+  echo "› 安装前端依赖（首次需要联网）…"
+  if [[ -f "$ROOT/frontend/package-lock.json" ]]; then
+    if (cd "$ROOT/frontend" && npm ci --no-audit --no-fund); then
+      return 0
+    fi
+    echo "! npm ci 失败，改用 npm install"
+  fi
+  (cd "$ROOT/frontend" && npm install --no-audit --no-fund)
+}
+
+# 产物是否存在，且不比源码旧
+frontend_is_fresh() {
+  local index="$ROOT/frontend/dist/index.html"
+  [[ -f "$index" ]] || return 1
+  local newer
+  newer="$(find "$ROOT/frontend/src" "$ROOT/frontend/index.html" \
+                 "$ROOT/frontend/package.json" "$ROOT/frontend/vite.config.ts" \
+                 -newer "$index" -print -quit 2>/dev/null || true)"
+  [[ -z "$newer" ]]
+}
+
+do_build() {
+  ensure_frontend_deps || return 1
   echo "› 构建前端（VITE_API_MODE=http）…"
-  (cd "$ROOT/frontend" && VITE_API_MODE=http npm run build)
+  if ! (cd "$ROOT/frontend" && VITE_API_MODE=http npm run build); then
+    echo "✗ 前端构建失败" >&2
+    return 1
+  fi
 }
 
 do_start() {
   ensure_python
   ensure_config
 
+  # 前端产物缺失或过期就自动构建，省得「起了后端但页面 503」
+  local built=0
+  if [[ "$NOBUILD" -eq 1 ]]; then
+    if ! frontend_is_fresh; then
+      echo "! 跳过前端构建（--no-build），页面可能不可用" >&2
+    fi
+  elif [[ "$BUILD" -eq 1 ]] || ! frontend_is_fresh; then
+    if ! do_build; then
+      echo "✗ 前端构建失败，中止启动；可加 --no-build 跳过" >&2
+      return 1
+    fi
+    built=1
+  fi
+
   local pid
   pid="$(find_pid || true)"
   if [[ -n "$pid" ]]; then
     echo "✓ 已在运行 (pid $pid)"
+    if [[ "$built" -eq 1 ]]; then
+      echo "  前端已重新构建，刷新页面即可生效（后端无需重启）"
+    fi
     print_summary
     return 0
-  fi
-
-  if [[ "$BUILD" -eq 1 ]]; then
-    do_build
   fi
 
   local url
