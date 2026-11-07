@@ -25,6 +25,19 @@ const freeTotal = computed(() =>
   gpus.value.reduce((sum, gpu) => sum + Math.max(0, gpu.totalMiB - gpu.usedMiB), 0),
 )
 
+/** 系统内存：显存之外唯一会跟 GPU 抢同一台机器资源的东西 */
+const systemMem = computed(() => state.value?.system ?? null)
+const memPct = computed(() => {
+  const mem = systemMem.value
+  if (!mem || !mem.memTotalMiB) return 0
+  return Math.min(100, Math.max(0, (mem.memUsedMiB / mem.memTotalMiB) * 100))
+})
+const swapText = computed(() => {
+  const mem = systemMem.value
+  if (!mem || !mem.swapTotalMiB) return ''
+  return `Swap ${fmtGB(mem.swapUsedMiB)} / ${fmtGB(mem.swapTotalMiB)}`
+})
+
 const remaining = computed(() => {
   if (!lease.value?.holder) return 0
   return Math.max(0, Math.round((lease.value.expiresAt - now.value) / 1000))
@@ -359,6 +372,25 @@ function doSwitch(id: string) {
             :style="{ width: seg.pct + '%' }"
           ></i>
           <i class="seg seg-sys" :style="{ width: (gpu.systemMiB / gpu.totalMiB) * 100 + '%' }"></i>
+        </div>
+      </div>
+
+      <div v-if="systemMem" class="gpu">
+        <div class="gpu-top">
+          <span class="gpu-name">
+            <b>内存</b> · 系统 RAM
+            <span v-if="swapText" class="mem-swap">{{ swapText }}</span>
+          </span>
+          <span class="gpu-val">
+            <b>{{ (systemMem.memUsedMiB / 1024).toFixed(1) }}</b> /
+            {{ (systemMem.memTotalMiB / 1024).toFixed(1) }} GB
+          </span>
+        </div>
+        <div class="bar">
+          <i class="seg seg-mem" :style="{ width: memPct + '%' }"></i>
+        </div>
+        <div class="hint" style="margin-top: 6px; font-size: 12px">
+          可用 {{ fmtGB(systemMem.memAvailableMiB) }} · 已用 {{ Math.round(memPct) }}%
         </div>
       </div>
 

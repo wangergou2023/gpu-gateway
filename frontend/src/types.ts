@@ -154,11 +154,24 @@ export interface LogEntry {
   switch?: boolean
 }
 
+export interface SystemInfo {
+  memTotalMiB: number
+  memUsedMiB: number
+  memAvailableMiB: number
+  memFreeMiB: number
+  swapTotalMiB: number
+  swapUsedMiB: number
+  /** 数据来源：proc-meminfo 或 psutil */
+  source: string
+}
+
 export interface GatewayState {
   lease: Lease
   queue: QueueEntry[]
   services: ServiceRuntime[]
   gpus: GpuInfo[]
+  /** 系统内存；后端取不到时为 null */
+  system?: SystemInfo | null
   events: LogEntry[]
   switchDurations: number[]
   uptimeSec: number

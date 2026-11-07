@@ -845,6 +845,14 @@ button {
 .seg-sys {
   background: var(--sys);
 }
+.seg-mem {
+  background: var(--svc-b);
+}
+.mem-swap {
+  margin-left: 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
 .legend {
   display: flex;
   flex-wrap: wrap;

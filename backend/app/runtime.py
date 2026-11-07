@@ -10,7 +10,7 @@ from typing import Any
 
 import aiohttp
 
-from . import gpu
+from . import gpu, sysinfo
 from .clients import BackendClient, BackendError
 from .config import ConfigStore
 from .events import EventLog
@@ -25,6 +25,7 @@ class Runtime:
         self.session: aiohttp.ClientSession | None = None
         self.client: BackendClient | None = None
         self.gpus: list[dict[str, Any]] = []
+        self.system: dict[str, Any] | None = None
         self.health: dict[str, dict[str, Any]] = {}
         self.models: dict[str, list[dict[str, Any]]] = {}
         self.queues: dict[str, dict[str, int]] = {}
@@ -34,6 +35,7 @@ class Runtime:
         self.busy_until: dict[str, float] = {}
         self._start_locks: dict[str, asyncio.Lock] = {}
         self._gpu_error: str | None = None
+        self._sys_error: str | None = None
 
     # ---------------------------------------------------------------- life
     async def start(self) -> None:
@@ -83,6 +85,7 @@ class Runtime:
         cfg = self.store.data
         # 显存采样失败不影响健康检查和管理界面；只在错误变化时记一次日志
         self.gpus = await self._safe_sample()
+        self.system = await self._safe_system()
 
         for service in cfg["services"]:
             sid = service["id"]
@@ -141,6 +144,18 @@ class Runtime:
                 self.log("ERROR", "gateway", f"显存采样失败: {exc}")
             self._gpu_error = str(exc)
             return []  # 采样失败时不使用旧数据作显存安全决策
+
+    async def _safe_system(self) -> dict[str, Any] | None:
+        """采样系统内存；取不到返回 None，仪表盘就不显示这一行。"""
+        try:
+            info = await sysinfo.sample()
+            self._sys_error = None
+            return info
+        except Exception as exc:  # noqa: BLE001
+            if str(exc) != getattr(self, "_sys_error", None):
+                self.log("WARN", "gateway", f"系统内存采样失败: {exc}")
+            self._sys_error = str(exc)
+            return None
 
     # ---------------------------------------------------------------- predicates
     def is_busy(self, sid: str | None) -> bool:
@@ -486,6 +501,7 @@ class Runtime:
                 for item in lease["queue"]
             ],
             "services": services,
+            "system": self.system,
             "gpus": self.gpus,
             "events": self.events.snapshot(),
             "switchDurations": lease["switchDurations"],
