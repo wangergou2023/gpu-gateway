@@ -134,9 +134,28 @@ def make_api_app(runtime: Runtime) -> web.Application:
 def make_ui_app(runtime: Runtime, dist: pathlib.Path) -> web.Application:
     app = make_api_app(runtime)
     index = dist / "index.html"
+    assets_dir = dist / "assets"
 
-    if (dist / "assets").exists():
-        app.router.add_static("/assets/", dist / "assets", follow_symlinks=False)
+    def file_response(path: pathlib.Path, cache: str) -> web.StreamResponse:
+        response = web.FileResponse(path)
+        response.headers["Cache-Control"] = cache
+        return response
+
+    async def assets(request: web.Request) -> web.StreamResponse:
+        """静态资源每次请求都从磁盘取。
+
+        这样前端构建完刷新页面就生效，不需要重启进程。之前是启动时按「目录是否存在」
+        决定要不要注册路由，于是「构建了但没重启」时 /assets/*.js 会掉进 SPA 兜底、
+        返回 200 + text/html，浏览器直接白屏，而状态码看起来一切正常。
+        """
+        try:
+            candidate = (assets_dir / request.match_info["path"]).resolve()
+            inside = candidate.is_relative_to(assets_dir.resolve())
+        except (OSError, ValueError):
+            inside, candidate = False, None
+        if not inside or candidate is None or not candidate.is_file():
+            raise web.HTTPNotFound()  # 缺资源就老老实实 404，别回退成 index.html
+        return file_response(candidate, "public, max-age=31536000, immutable")
 
     async def spa(request: web.Request) -> web.StreamResponse:
         if request.path.startswith("/api/"):
@@ -146,10 +165,20 @@ def make_ui_app(runtime: Runtime, dist: pathlib.Path) -> web.Application:
                 text="frontend/dist 不存在，请先执行：cd frontend && VITE_API_MODE=http npm run build",
                 status=503,
             )
-        response = web.FileResponse(index)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        tail = request.match_info.get("tail", "")
+        # dist 根目录下的真实文件（favicon、robots 等）直接发；带扩展名却不存在的返 404
+        if tail and "." in tail.rsplit("/", 1)[-1]:
+            try:
+                candidate = (dist / tail).resolve()
+                inside = candidate.is_relative_to(dist.resolve())
+            except (OSError, ValueError):
+                inside, candidate = False, None
+            if inside and candidate is not None and candidate.is_file():
+                return file_response(candidate, "no-store")
+            raise web.HTTPNotFound()
+        return file_response(index, "no-store")
 
+    app.router.add_get("/assets/{path:.*}", assets)
     app.router.add_get("/{tail:.*}", spa)
     return app
 
