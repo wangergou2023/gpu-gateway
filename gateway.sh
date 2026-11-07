@@ -11,6 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$ROOT/backend/.venv/bin/python"
 PID_FILE="$ROOT/backend/.gateway.pid"
+USER_UNIT="gpu-gateway"
 LOG_FILE="$ROOT/backend/.gateway.log"
 DEV_CONFIG="$ROOT/backend/config.dev.json"
 PROD_CONFIG="${HOME}/.config/gpu-gateway/config.json"
@@ -169,13 +170,28 @@ find_pid() {
 
 have_cmd() { command -v "$1" >/dev/null 2>&1; }
 
+# 非交互 shell（ssh / systemd）通常没有 nvm 的 PATH，兜底找一下
+ensure_npm_on_path() {
+  if have_cmd npm; then
+    return 0
+  fi
+  local candidate
+  for candidate in "$HOME"/.nvm/versions/node/*/bin; do
+    if [[ -x "$candidate/npm" ]]; then
+      export PATH="$candidate:$PATH"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # 首次运行自动装依赖；有 lock 就用 npm ci（不改 package-lock.json）
 ensure_frontend_deps() {
   if [[ -d "$ROOT/frontend/node_modules" ]]; then
     return 0
   fi
-  if ! have_cmd npm; then
-    echo "✗ 没有 npm，无法构建前端；装 Node.js 后重试，或用 --no-build 跳过" >&2
+  if ! ensure_npm_on_path; then
+    echo "✗ 没有 npm（也没在 nvm 里找到 node），无法构建前端；装 Node.js 后重试，或用 --no-build 跳过" >&2
     return 1
   fi
   echo "› 安装前端依赖（首次需要联网）…"
@@ -199,8 +215,31 @@ frontend_is_fresh() {
   [[ -z "$newer" ]]
 }
 
+systemd_managed() {
+  # 装了用户级 systemd 单元就让 systemd 管，别再起第二个进程抢端口
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user list-unit-files "${USER_UNIT}.service" --no-legend --no-pager 2>/dev/null \
+    | grep -q "${USER_UNIT}.service"
+}
+
+systemd_active() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  systemctl --user is-active --quiet "${USER_UNIT}.service" 2>/dev/null
+}
+
+delegate() {
+  local action="$1"
+  echo "› 由 systemd 托管（用户级 ${USER_UNIT}.service），转交 systemctl --user ${action}"
+  systemctl --user "$action" "$USER_UNIT" || return 1
+  if [[ "$action" != "stop" ]]; then
+    sleep 1
+    print_summary
+  fi
+}
+
 do_build() {
   ensure_frontend_deps || return 1
+  ensure_npm_on_path || return 1
   echo "› 构建前端（VITE_API_MODE=http）…"
   if ! (cd "$ROOT/frontend" && VITE_API_MODE=http npm run build); then
     echo "✗ 前端构建失败" >&2
@@ -333,9 +372,31 @@ PY
 }
 
 case "$CMD" in
-  start) do_start ;;
-  stop) do_stop ;;
-  restart) do_stop; do_start ;;
+  start)
+    if systemd_managed; then
+      if [[ "$BUILD" -eq 1 ]] || ! frontend_is_fresh; then
+        do_build || exit 1
+      fi
+      delegate restart
+      exit $?
+    fi
+    do_start
+    ;;
+  stop)
+    # 只认"正在由 systemd 跑"；刚装好单元但还残留手动进程时，仍然走 do_stop
+    if systemd_active; then
+      delegate stop
+      exit $?
+    fi
+    do_stop
+    ;;
+  restart)
+    if systemd_managed; then
+      delegate restart
+      exit $?
+    fi
+    do_stop; do_start
+    ;;
   status) do_status ;;
   logs) touch "$LOG_FILE"; tail -n 50 -f "$LOG_FILE" ;;
   build) do_build ;;

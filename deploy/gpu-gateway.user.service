@@ -1,0 +1,26 @@
+# 用户级 systemd 单元（不需要 sudo）。
+#
+# 安装：
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/gpu-gateway.user.service ~/.config/systemd/user/gpu-gateway.service
+#   loginctl enable-linger "$USER"          # 关键：不登录也开机自启
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gpu-gateway
+#
+# %h 是 systemd 的用户主目录占位符，所以这份文件可以直接用，不用改用户名。
+# 用生产配置的话，把 GPU_GATEWAY_CONFIG 换成 %h/.config/gpu-gateway/config.json
+
+[Unit]
+Description=GPU Gateway (Ollama / ComfyUI mutex proxy)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gpu-gateway/backend
+Environment=GPU_GATEWAY_CONFIG=%h/gpu-gateway/backend/config.dev.json
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/gpu-gateway/backend/.venv/bin/python %h/gpu-gateway/backend/run.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

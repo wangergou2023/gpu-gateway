@@ -48,6 +48,20 @@ cd ~/gpu-gateway
 ./gateway.sh start --prod    # 生产配置（~/.config/gpu-gateway/config.json）
 ```
 
+### 开机自启（Linux，用户级 systemd，不需要 sudo）
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/gpu-gateway.user.service ~/.config/systemd/user/gpu-gateway.service
+loginctl enable-linger "$USER"        # 关键：不登录也随开机启动
+systemctl --user daemon-reload
+systemctl --user enable --now gpu-gateway
+```
+
+装好之后 `./gateway.sh start|stop|restart` 会自动转交给 `systemctl --user`，不会起第二个进程抢端口；也可以直接用 `systemctl --user status gpu-gateway` 看状态。
+
+> 需要系统级（开机即起、与登录无关）时用 `deploy/gpu-gateway.service`，把 `YOUR_USER` 换成实际用户名后 `sudo cp` 到 `/etc/systemd/system/`。
+
 ### Windows（PowerShell）
 
 ```powershell
