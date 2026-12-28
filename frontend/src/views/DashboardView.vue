@@ -16,7 +16,7 @@ const services = computed(() => config.value?.services ?? [])
 const queue = computed(() => state.value?.queue ?? [])
 const gpus = computed(() => state.value?.gpus ?? [])
 const events = computed(() => (state.value?.events ?? []).filter((e) => e.switch).slice(0, 4))
-const otherService = computed(() => services.value.find((s) => s.id !== holderId.value) ?? null)
+const otherServices = computed(() => services.value.filter((s) => s.id !== holderId.value))
 const maxWait = computed(() => config.value?.lease.maxWaitSec ?? 90)
 const starting = ref<string | null>(null)
 const holderRt = computed(() => (holderId.value ? runtime(holderId.value) : null))
@@ -64,17 +64,19 @@ function stateBadge(id: string) {
 }
 
 function tone(service: ServiceConfig) {
-  return service.adapter === 'ollama' ? 'blue' : 'violet'
+  if (service.adapter === 'comfyui') return 'violet'
+  if (service.adapter === 'strata') return 'amber'
+  return 'blue'
 }
 
 function segClass(id: string) {
   const index = services.value.findIndex((s) => s.id === id)
-  return index <= 0 ? 'seg-0' : 'seg-1'
+  return `seg-${Math.min(Math.max(index, 0), 2)}`
 }
 
 function legendClass(id: string) {
   const index = services.value.findIndex((s) => s.id === id)
-  return index <= 0 ? 'lg-0' : 'lg-1'
+  return `lg-${Math.min(Math.max(index, 0), 2)}`
 }
 
 function serviceName(id: string) {
@@ -235,8 +237,13 @@ function doSwitch(id: string) {
           </div>
           <div class="hero-actions">
             <button class="btn btn-ghost btn-sm" @click="doRelease(holderCfg.id)">立即释放</button>
-            <button v-if="otherService" class="btn btn-ghost btn-sm" @click="doSwitch(otherService.id)">
-              切换到 {{ otherService.name }}
+            <button
+              v-for="service in otherServices"
+              :key="service.id"
+              class="btn btn-ghost btn-sm"
+              @click="doSwitch(service.id)"
+            >
+              切换到 {{ service.name }}
             </button>
           </div>
         </div>
@@ -293,7 +300,12 @@ function doSwitch(id: string) {
     </article>
 
     <!-- 服务卡片 -->
-    <article v-for="service in services" :key="service.id" class="card col-6">
+    <article
+      v-for="service in services"
+      :key="service.id"
+      class="card"
+      :class="services.length >= 3 ? 'col-4' : 'col-6'"
+    >
       <div class="svc-head">
         <div class="svc-id">
           <span class="glyph" :class="`glyph-${tone(service)}`">{{ service.name.slice(0, 1) }}</span>

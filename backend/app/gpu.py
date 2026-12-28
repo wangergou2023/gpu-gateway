@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import locale
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -103,7 +104,151 @@ def _classify(pid: int) -> str:
         return "ollama"
     if "comfyui" in command:
         return "comfyui"
+    if "strata" in command:
+        return "strata"
     return "system"
+
+
+_PDH_FMT_LARGE = 0x00000400
+_PDH_MORE_DATA = -2147481646  # 0x800007D2 as signed LONG
+_PDH_PROC_RE = re.compile(
+    r"^pid_(\d+)_luid_(0x[0-9a-fA-F]+_0x[0-9a-fA-F]+)_phys_\d+$"
+)
+_PDH_ADAPTER_RE = re.compile(
+    r"^luid_(0x[0-9a-fA-F]+_0x[0-9a-fA-F]+)_phys_\d+$"
+)
+
+
+def _windows_gpu_counters() -> tuple[dict[int, dict[str, int]], dict[str, int]] | None:
+    """用 Windows 性能计数器读取按进程 / 按适配器的专用显存（字节）。
+
+    WDDM 下 nvidia-smi 的 used_memory 常是 [N/A]，但 Windows 10+ 的
+    GPU Process Memory / GPU Adapter Memory 计数器仍能给出准确数值。
+    取不到（非 Windows / 计数器缺失 / 权限问题）返回 None，由调用方降级。
+    """
+    if not IS_WIN:
+        return None
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        class _Value(ctypes.Structure):
+            _fields_ = [("CStatus", wt.DWORD), ("largeValue", ctypes.c_longlong)]
+
+        class _Item(ctypes.Structure):
+            _fields_ = [("szName", wt.LPWSTR), ("FmtValue", _Value)]
+
+        pdh = ctypes.WinDLL("pdh", use_last_error=True)
+        pdh.PdhOpenQueryW.argtypes = [
+            wt.LPCWSTR,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        pdh.PdhOpenQueryW.restype = wt.LONG
+        pdh.PdhAddEnglishCounterW.argtypes = [
+            ctypes.c_void_p,
+            wt.LPCWSTR,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        pdh.PdhAddEnglishCounterW.restype = wt.LONG
+        pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+        pdh.PdhCollectQueryData.restype = wt.LONG
+        pdh.PdhGetFormattedCounterArrayW.argtypes = [
+            ctypes.c_void_p,
+            wt.DWORD,
+            ctypes.POINTER(wt.DWORD),
+            ctypes.POINTER(wt.DWORD),
+            ctypes.c_void_p,
+        ]
+        pdh.PdhGetFormattedCounterArrayW.restype = wt.LONG
+        pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+        pdh.PdhCloseQuery.restype = wt.LONG
+
+        def query(path: str) -> dict[str, int]:
+            handle = ctypes.c_void_p()
+            if pdh.PdhOpenQueryW(None, 0, ctypes.byref(handle)) != 0:
+                raise OSError("PdhOpenQueryW failed")
+            counter = ctypes.c_void_p()
+            try:
+                if pdh.PdhAddEnglishCounterW(handle, path, 0, ctypes.byref(counter)) != 0:
+                    raise OSError("PdhAddEnglishCounterW failed")
+                if pdh.PdhCollectQueryData(handle) != 0:
+                    raise OSError("PdhCollectQueryData failed")
+                size = wt.DWORD(0)
+                count = wt.DWORD(0)
+                status = pdh.PdhGetFormattedCounterArrayW(
+                    counter,
+                    _PDH_FMT_LARGE,
+                    ctypes.byref(size),
+                    ctypes.byref(count),
+                    None,
+                )
+                if status not in (0, _PDH_MORE_DATA):
+                    raise OSError(f"PdhGetFormattedCounterArrayW size {status}")
+                if not size.value:
+                    return {}
+                buffer = ctypes.create_string_buffer(size.value)
+                status = pdh.PdhGetFormattedCounterArrayW(
+                    counter,
+                    _PDH_FMT_LARGE,
+                    ctypes.byref(size),
+                    ctypes.byref(count),
+                    buffer,
+                )
+                if status != 0:
+                    raise OSError(f"PdhGetFormattedCounterArrayW data {status}")
+                items = ctypes.cast(buffer, ctypes.POINTER(_Item))
+                out: dict[str, int] = {}
+                for index in range(count.value):
+                    name = items[index].szName
+                    if name:
+                        out[name] = int(items[index].FmtValue.largeValue)
+                return out
+            finally:
+                pdh.PdhCloseQuery(handle)
+
+        process_raw = query(r"\GPU Process Memory(*)\Dedicated Usage")
+        adapter_raw = query(r"\GPU Adapter Memory(*)\Dedicated Usage")
+        process_mem: dict[int, dict[str, int]] = {}
+        for name, value in process_raw.items():
+            match = _PDH_PROC_RE.match(name)
+            if not match or value <= 0:
+                continue
+            pid = int(match.group(1))
+            process_mem.setdefault(pid, {})[match.group(2).lower()] = value
+        adapter_mem: dict[str, int] = {}
+        for name, value in adapter_raw.items():
+            match = _PDH_ADAPTER_RE.match(name)
+            if match and value > 0:
+                adapter_mem[match.group(1).lower()] = value
+        return process_mem, adapter_mem
+    except Exception:  # noqa: BLE001 - 计数器不可用时静默降级
+        return None
+
+
+def _map_luids_to_gpus(
+    adapter_mem: dict[str, int], gpus: list[dict[str, Any]]
+) -> dict[str, int]:
+    """把 PDH 的 LUID 适配器对应到 nvidia-smi 的显卡序号。
+
+    计数器实例只有 LUID、没有 nvidia-smi 的 index；按两者报告的已用显存
+    最接近做贪心匹配（同一张卡的数值来自同一驱动，差异通常只有几十 MiB）。
+    """
+    pairs: list[tuple[float, str, int]] = []
+    for luid, amount in adapter_mem.items():
+        mib = amount / (1024 * 1024)
+        for gpu in gpus:
+            pairs.append((abs(mib - float(gpu.get("usedMiB", 0))), luid, gpu["index"]))
+    pairs.sort(key=lambda item: item[0])
+    mapping: dict[str, int] = {}
+    used_gpus: set[int] = set()
+    for _, luid, index in pairs:
+        if luid in mapping or index in used_gpus:
+            continue
+        mapping[luid] = index
+        used_gpus.add(index)
+    return mapping
 
 
 def _wanted(devices: Any) -> set[int] | None:
@@ -156,24 +301,74 @@ def _sample_sync(devices: Any) -> list[dict[str, Any]]:
     except RuntimeError:
         app_rows = ""
 
+    app_entries: list[tuple[int, int, int | None]] = []
+    missing_memory = False
     for line in app_rows.strip().splitlines():
         parts = [part.strip() for part in line.split(",")]
         if len(parts) < 3:
             continue
         uuid, pid_raw, memory = parts[0], parts[1], parts[2]
-        # Windows 的 WDDM 驱动多半不给按进程的显存占用，整行都是 [N/A]，跳过即可
-        if pid_raw in ("[N/A]", "") or memory in ("[N/A]", ""):
+        if pid_raw in ("[N/A]", ""):
             continue
         idx = uuid_to_index.get(uuid)
         if idx is None:
             continue
         try:
-            used = int(float(memory))
+            pid = int(pid_raw)
         except ValueError:
             continue
-        owner = _classify(int(pid_raw))
-        gpu = gpus[idx]
-        gpu["byService"][owner] = gpu["byService"].get(owner, 0) + used
+        used: int | None = None
+        if memory not in ("[N/A]", ""):
+            try:
+                used = int(float(memory))
+            except ValueError:
+                used = None
+        if used is None:
+            missing_memory = True
+        app_entries.append((pid, idx, used))
+
+    attributed_windows = False
+    if IS_WIN and missing_memory:
+        counters = _windows_gpu_counters()
+        if counters is not None:
+            process_mem, adapter_mem = counters
+            luid_to_index = _map_luids_to_gpus(adapter_mem, list(gpus.values()))
+            seen_pids: set[int] = set()
+            for pid, _, _ in app_entries:
+                if pid in seen_pids:
+                    continue
+                seen_pids.add(pid)
+                entries = process_mem.get(pid)
+                if not entries:
+                    continue
+                owner = _classify(pid)
+                if owner == "system":
+                    continue
+                targets = {idx for p, idx, _ in app_entries if p == pid}
+                for luid, amount in entries.items():
+                    idx = luid_to_index.get(luid)
+                    if idx is None:
+                        if len(targets) != 1:
+                            continue
+                        idx = next(iter(targets))
+                    gpu = gpus.get(idx)
+                    if gpu is None:
+                        continue
+                    mib = int(round(amount / (1024 * 1024)))
+                    if mib <= 0 or mib > gpu["usedMiB"] + 512:
+                        continue
+                    gpu["byService"][owner] = gpu["byService"].get(owner, 0) + mib
+            attributed_windows = True
+
+    if not attributed_windows:
+        for pid, idx, used in app_entries:
+            if used is None:
+                continue
+            owner = _classify(pid)
+            if owner == "system":
+                continue
+            gpu = gpus[idx]
+            gpu["byService"][owner] = gpu["byService"].get(owner, 0) + used
 
     wanted = _wanted(devices)
     selected = [
@@ -183,6 +378,14 @@ def _sample_sync(devices: Any) -> list[dict[str, Any]]:
         service_total = sum(
             amount for owner, amount in gpu["byService"].items() if owner != "system"
         )
+        if service_total > gpu["usedMiB"] and service_total > 0:
+            scale = gpu["usedMiB"] / service_total
+            for owner in list(gpu["byService"]):
+                if owner != "system":
+                    gpu["byService"][owner] = int(gpu["byService"][owner] * scale)
+            service_total = sum(
+                amount for owner, amount in gpu["byService"].items() if owner != "system"
+            )
         gpu["systemMiB"] = max(0, gpu["usedMiB"] - service_total)
     return selected
 

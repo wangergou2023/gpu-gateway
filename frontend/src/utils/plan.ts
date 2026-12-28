@@ -13,7 +13,10 @@ export function buildPlan(service: ServiceConfig, opts: PlanOptions): PlanStep[]
   const steps: PlanStep[] = []
 
   if (service.release.onBusy === 'wait') {
-    const subject = service.busy.mode === 'inflight' ? '在途生成请求' : '运行或排队中的任务'
+    const subject =
+      service.adapter === 'comfyui' || (service.adapter === 'generic' && service.busy.mode === 'http')
+        ? '运行或排队中的任务'
+        : '在途生成请求'
     steps.push({
       text: `若仍有${subject}，等待其结束（最长 ${service.release.busyTimeoutSec}s，超时放弃切换）`,
     })
@@ -34,6 +37,9 @@ export function buildPlan(service: ServiceConfig, opts: PlanOptions): PlanStep[]
         text: '卸载模型并释放显存',
         code: 'POST /free {"unload_models":true,"free_memory":true}',
       })
+    } else if (service.adapter === 'strata') {
+      steps.push({ text: '读取 Strata 运行状态', code: 'GET /v1/status' })
+      steps.push({ text: '卸载模型并释放显存', code: 'POST /unload' })
     } else {
       steps.push({ text: '调用内置释放流程' })
     }

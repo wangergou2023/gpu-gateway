@@ -19,6 +19,7 @@ const saving = ref(false)
 const testing = ref(false)
 const starting = ref(false)
 const startOpen = ref(true)
+const showStrataKey = ref(false)
 
 watch(
   services,
@@ -33,6 +34,10 @@ watch(
         } else {
           copy.wake.cwd ??= ''
           copy.wake.env ??= {}
+        }
+        if (copy.adapter === 'strata') {
+          copy.strata ??= { apiKey: '' }
+          copy.strata.apiKey ??= ''
         }
         drafts[service.id] = copy
       }
@@ -80,6 +85,15 @@ const modeLabel = computed(
 const publicUrl = computed(() =>
   draft.value ? `http://${location.hostname}:${draft.value.listen.port}` : '',
 )
+
+const strataKey = computed({
+  get: () => draft.value?.strata?.apiKey ?? '',
+  set: (value: string) => {
+    if (!draft.value) return
+    draft.value.strata ??= { apiKey: '' }
+    draft.value.strata.apiKey = value
+  },
+})
 
 const headerBadge = computed(() => {
   const rt = state.value?.services.find((s) => s.id === activeId.value)
@@ -143,6 +157,23 @@ const startExample = computed(() => {
       cwd: '/home/yourname/ComfyUI',
       readyPath: '/system_stats',
       timeoutSec: 120,
+    }
+  }
+  if (draft.value?.adapter === 'strata') {
+    if (isWindows) {
+      return {
+        command:
+          '"%LOCALAPPDATA%\\Programs\\Strata\\control\\bin\\strata.cmd" runtime start --profile app-1',
+        cwd: '',
+        readyPath: '/health',
+        timeoutSec: 300,
+      }
+    }
+    return {
+      command: 'strata runtime start --profile app-1',
+      cwd: '',
+      readyPath: '/health',
+      timeoutSec: 300,
     }
   }
   if (isWindows) {
@@ -415,6 +446,25 @@ function discard() {
         <Icon name="clock" :size="14" />
         当前对外地址 <code>{{ publicUrl }}</code>
       </div>
+      <div v-if="draft.adapter === 'strata'" class="field" style="margin-top: 12px">
+        <span class="label">Strata API Key</span>
+        <div class="with-btn">
+          <input
+            v-model="strataKey"
+            class="input mono"
+            :type="showStrataKey ? 'text' : 'password'"
+            placeholder="留空则读取环境变量 STRATA_API_KEY；未启用 API Key 时留空"
+          />
+          <button class="btn btn-sm" type="button" @click="showStrataKey = !showStrataKey">
+            {{ showStrataKey ? '隐藏' : '显示' }}
+          </button>
+        </div>
+        <span class="hint">
+          仅网关调用 <code>/v1/status</code> 与 <code>/unload</code> 时使用（来自 Strata profile/run config 的
+          <code>api_key</code>，或 <code>strata launch --show-key</code>）；客户端请求仍原样透传自己的
+          Authorization / x-api-key
+        </span>
+      </div>
       <div class="warn-strip">
         <Icon name="alert" :size="14" />
         修改监听地址或端口会立即重绑，该端口上的在途连接将断开。
@@ -559,7 +609,8 @@ function discard() {
 
       <span class="hint" style="display: block; margin-top: 12px; max-width: 64ch">
         显存是否被占是另一件事，由适配器自动判断：Ollama 看
-        <code>/api/ps</code>，ComfyUI 看进程显存。持有显存但没在跑，可以直接卸载。
+        <code>/api/ps</code>，ComfyUI 看 <code>/queue</code>，Strata 看
+        <code>/v1/status</code> 并结合网关在途请求。持有显存但没在跑，可以直接卸载。
       </span>
     </article>
 

@@ -23,9 +23,11 @@
   --accent: #4c8dff;
   --accent-fg: #a9c9ff;
 
-  /* second data series (service B). Only used to tell two services apart */
+  /* extra data series (service B / C). Only used to tell services apart */
   --svc-b: #35b9c8;
   --svc-b-fg: #8fdbe6;
+  --svc-c: #e8a33d;
+  --svc-c-fg: #f3c98a;
 
   /* semantic states */
   --ok: #35d07f;
@@ -668,6 +670,11 @@ button {
   color: var(--svc-b-fg);
   border-color: rgba(53, 185, 200, 0.22);
 }
+.glyph-amber {
+  background: rgba(232, 163, 61, 0.16);
+  color: var(--svc-c-fg);
+  border-color: rgba(232, 163, 61, 0.22);
+}
 .svc-name {
   font-size: 16px;
   font-weight: 620;
@@ -842,6 +849,9 @@ button {
 .seg-1 {
   background: var(--svc-b);
 }
+.seg-2 {
+  background: var(--svc-c);
+}
 .seg-sys {
   background: var(--sys);
 }
@@ -874,6 +884,9 @@ button {
 }
 .lg-1 {
   background: var(--svc-b);
+}
+.lg-2 {
+  background: var(--svc-c);
 }
 .lg-sys {
   background: var(--sys);

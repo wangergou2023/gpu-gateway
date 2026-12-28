@@ -47,7 +47,9 @@
       "wake": {
         "command": "",
         "readyPath": "/api/version",
-        "timeoutSec": 90
+        "timeoutSec": 90,
+        "cwd": "",
+        "env": {}
       },
       "lease": {
         "idleReleaseSec": null,
@@ -94,11 +96,54 @@
       "wake": {
         "command": "",
         "readyPath": "/system_stats",
-        "timeoutSec": 90
+        "timeoutSec": 90,
+        "cwd": "",
+        "env": {}
       },
       "lease": {
         "idleReleaseSec": null,
         "priority": "normal"
+      }
+    },
+    {
+      "id": "strata",
+      "name": "Strata",
+      "enabled": true,
+      "adapter": "strata",
+      "backend": "http://127.0.0.1:18500",
+      "listen": {
+        "host": "0.0.0.0",
+        "port": 18501
+      },
+      "health": {
+        "path": "/health",
+        "intervalSec": 5
+      },
+      "busy": {
+        "mode": "inflight",
+        "checks": []
+      },
+      "release": {
+        "mode": "builtin",
+        "timeoutSec": 30,
+        "retries": 2,
+        "verify": "vram",
+        "onBusy": "wait",
+        "busyTimeoutSec": 600
+      },
+      "wake": {
+        "command": "",
+        "cwd": "",
+        "env": {},
+        "readyPath": "/health",
+        "timeoutSec": 300
+      },
+      "lease": {
+        "idleReleaseSec": null,
+        "priority": "normal"
+      },
+      "strata": {
+        "apiKey": "249ca8cd5d6d177d10a6d70c733e3039d311879e48f75663f522ec5ba668668b"
       }
     }
   ]

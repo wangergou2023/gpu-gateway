@@ -83,6 +83,33 @@ DEFAULT_CONFIG: dict[str, Any] = {
             },
             "lease": {"idleReleaseSec": None, "priority": "normal"},
         },
+        {
+            "id": "strata",
+            "name": "Strata",
+            "enabled": True,
+            "adapter": "strata",
+            "backend": "http://127.0.0.1:18500",
+            "listen": {"host": "0.0.0.0", "port": 8080},
+            "health": {"path": "/health", "intervalSec": 5},
+            "busy": {"mode": "inflight", "checks": []},
+            "release": {
+                "mode": "builtin",
+                "timeoutSec": 30,
+                "retries": 2,
+                "verify": "vram",
+                "onBusy": "wait",
+                "busyTimeoutSec": 600,
+            },
+            "wake": {
+                "command": "",
+                "cwd": "",
+                "env": {},
+                "readyPath": "/health",
+                "timeoutSec": 300,
+            },
+            "lease": {"idleReleaseSec": None, "priority": "normal"},
+            "strata": {"apiKey": ""},
+        },
     ],
 }
 
@@ -187,6 +214,12 @@ class ConfigStore:
             wake.setdefault("env", {})
             wake.setdefault("readyPath", service.get("health", {}).get("path", "/"))
             wake.setdefault("timeoutSec", 90)
+            if service.get("adapter") == "strata":
+                section = service.get("strata")
+                if not isinstance(section, dict):
+                    section = {}
+                    service["strata"] = section
+                section.setdefault("apiKey", "")
         _validate(data)
         return data
 

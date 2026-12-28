@@ -80,6 +80,27 @@ const DEFAULT_CONFIG: AppConfig = {
       wake: { command: '', cwd: '', env: {}, readyPath: '/system_stats', timeoutSec: 90 },
       lease: { idleReleaseSec: null, priority: 'normal' },
     },
+    {
+      id: 'strata',
+      name: 'Strata',
+      enabled: true,
+      adapter: 'strata',
+      backend: 'http://127.0.0.1:18500',
+      listen: { host: '0.0.0.0', port: 8080 },
+      health: { path: '/health', intervalSec: 5 },
+      busy: { mode: 'inflight', checks: [] },
+      release: {
+        mode: 'builtin',
+        timeoutSec: 30,
+        retries: 2,
+        verify: 'vram',
+        onBusy: 'wait',
+        busyTimeoutSec: 600,
+      },
+      wake: { command: '', cwd: '', env: {}, readyPath: '/health', timeoutSec: 300 },
+      lease: { idleReleaseSec: null, priority: 'normal' },
+      strata: { apiKey: '' },
+    },
   ],
 }
 
@@ -108,6 +129,7 @@ const GPU_DEFS = [
 const GPU_LOAD: Record<string, Record<number, number>> = {
   ollama: { 0: 10445, 1: 7168 },
   comfyui: { 0: 9216, 1: 6144 },
+  strata: { 0: 11800, 1: 9200 },
 }
 
 function nameOf(id: string | null): string {
@@ -277,6 +299,9 @@ export const mockApi = {
     await delay(650)
     const service = cfg.services.find((s) => s.id === id)
     if (!service) return { ok: false, latencyMs: 0, error: '服务不存在' }
+    if (service.adapter === 'strata') {
+      return { ok: true, latencyMs: 8, version: '0.1.94 · qwen4-35b-a3b' }
+    }
     return { ok: true, latencyMs: service.adapter === 'ollama' ? 12 : 8, version: '0.12.0' }
   },
 
@@ -293,7 +318,9 @@ export const mockApi = {
       sourceIp = null
     }
     const after = totalUsed()
-    log('INFO', id, `释放完成 · ${id === 'comfyui' ? 'POST /free' : 'keep_alive=0'} · 显存已归还`, {
+    const method =
+      id === 'comfyui' ? 'POST /free' : id === 'strata' ? 'POST /unload' : 'keep_alive=0'
+    log('INFO', id, `释放完成 · ${method} · 显存已归还`, {
       durationMs: 900,
     })
     promote('释放后调度')

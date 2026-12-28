@@ -126,3 +126,28 @@ POST /free
 - 服务离线时健康检查的失败判定（需要停服务，没动）。
 - Ollama 流式响应（NDJSON）的代理行为（标准协议，风险低）。
 - 模型**加载过程中** `/api/ps` 是否为空——影响"网关重启时接管既有租约"的竞态，接入时建议同时参考 `nvidia-smi` 占用，而不只看 `/api/ps`。
+
+## 7. Strata（2026-12-28 只读实测）
+
+本机 Strata Desktop 运行的 profile 为 `app-1`，引擎 `0.1.94`，后端
+`http://127.0.0.1:18500`，API Key 写在 profile 的 source config（`.strata/data/native-instances/*.json`）
+的 `api_key` 字段里。
+
+| 指令 | 结果 |
+|---|---|
+| `GET /health`（无需鉴权） | 200：`{"status":"ok","model":"qwen4-...","loaded":true,"api_key":true,"service":"strata",...}` |
+| `GET /v1/status`（无 Key） | 401 `missing or wrong API key` |
+| `GET /v1/status`（Bearer Key） | 200：含 `engine:"0.1.94"`、`model`、`loaded:true`、`auto_load:true`、`activity.in_flight:0` |
+| `GET /status`（Bearer Key） | 200：`{"busy":false,"queued":0,...}`；旧版无 `/v1/status` 时可作降级来源 |
+| `POST /unload`（非 JSON） | 415 `send application/json`，无副作用 |
+| `POST /unload`（无 Key） | 401，无副作用 |
+| `POST /unload?wait=N`（JSON + Key） | 等待在途请求结束（最多 N 秒，上限 3600）；200 `unloaded` / `not loaded`，仍忙返回 409 |
+
+注意：
+
+- Strata 的 `/unload` 只卸载引擎/模型并归还显存，HTTP 服务仍在；下一次推理请求会自动重新加载
+  （`auto_load:true`）。因此释放后服务仍在 `online`，无需重新执行唤醒命令。
+- 客户端推理请求必须带 Strata 自己的 API Key；网关代理原样透传 `Authorization` / `x-api-key`，
+  网关自己的管理 API Key 只用于状态采样和 `/unload`。
+- 本次只做了只读探测，没有对运行中的模型执行真实卸载（避免影响当前占用的 19GB 显存）；
+  `/unload` 客户端与运行时释放流程由 `backend/tests/test_strata_adapter.py` 覆盖。

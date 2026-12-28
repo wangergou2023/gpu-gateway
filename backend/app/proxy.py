@@ -49,6 +49,17 @@ def is_heavy(service: dict[str, Any], method: str, path: str) -> bool:
         return path.startswith("/v1/")
     if service["adapter"] == "comfyui":
         return method.upper() == "POST" and path in ("/prompt", "/api/prompt")
+    if service["adapter"] == "strata":
+        if method.upper() != "POST":
+            return False
+        return path in (
+            "/completion",
+            "/v1/chat/completions",
+            "/v1/completions",
+            "/v1/messages",
+            "/v1/responses",
+            "/v1/images/generations",
+        )
     return False
 
 
