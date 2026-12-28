@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import sys
 from typing import Any
 
 from aiohttp import web
@@ -183,27 +184,49 @@ def make_ui_app(runtime: Runtime, dist: pathlib.Path) -> web.Application:
     return app
 
 
-async def serve() -> None:
-    store = ConfigStore()
+def default_dist_dir() -> pathlib.Path:
+    """前端构建产物的默认位置；PyInstaller 打包后从解包目录读取。"""
+    bundle_dir = getattr(sys, "_MEIPASS", None)
+    if bundle_dir:
+        return pathlib.Path(bundle_dir) / "frontend" / "dist"
+    return pathlib.Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+async def serve(
+    config_path: str | pathlib.Path | None = None,
+    dist: pathlib.Path | None = None,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """启动网关，直到 stop_event 被置位（未传入时永远运行）。
+
+    桌面版和 run.py 共用这里：桌面版在后台线程里传入自己的 stop_event，
+    关闭窗口时触发它，从而让代理、管理界面和轮询任务都走正常清理流程。
+    """
+    store = ConfigStore(config_path)
     runtime = Runtime(store)
-    await runtime.start()
-
-    dist = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    ui_app = make_ui_app(runtime, dist)
-    ui_runner = web.AppRunner(ui_app)
-    await ui_runner.setup()
-    ui_cfg = store.data["ui"]
-    ui_site = web.TCPSite(ui_runner, ui_cfg["host"], int(ui_cfg["port"]))
-    await ui_site.start()
-    runtime.log("INFO", "gateway", f"管理界面 http://{ui_cfg['host']}:{ui_cfg['port']}")
-
-    proxies = ProxyHost(runtime)
-    runtime.on_config_applied = proxies.apply
-    await proxies.apply()
-
+    ui_runner: web.AppRunner | None = None
+    proxies: ProxyHost | None = None
     try:
-        await asyncio.Event().wait()
+        await runtime.start()
+
+        ui_app = make_ui_app(runtime, dist or default_dist_dir())
+        ui_runner = web.AppRunner(ui_app)
+        await ui_runner.setup()
+        ui_cfg = store.data["ui"]
+        ui_site = web.TCPSite(ui_runner, ui_cfg["host"], int(ui_cfg["port"]))
+        await ui_site.start()
+        runtime.log("INFO", "gateway", f"管理界面 http://{ui_cfg['host']}:{ui_cfg['port']}")
+
+        proxies = ProxyHost(runtime)
+        runtime.on_config_applied = proxies.apply
+        await proxies.apply()
+
+        if stop_event is None:
+            stop_event = asyncio.Event()
+        await stop_event.wait()
     finally:
-        await proxies.stop()
-        await ui_runner.cleanup()
+        if proxies is not None:
+            await proxies.stop()
+        if ui_runner is not None:
+            await ui_runner.cleanup()
         await runtime.stop()

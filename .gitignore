@@ -4,6 +4,9 @@ backend/.venv/
 
 # 构建产物
 frontend/dist/
+build/
+dist/
+.build/
 
 # 运行时文件
 backend/.gateway.pid
