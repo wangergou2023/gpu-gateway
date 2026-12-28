@@ -1,6 +1,6 @@
 # 后端指令清单
 
-网关运行在 `wangergou` 用户下，Ollama 以 `ollama` 用户运行，ComfyUI 以 `wangergou` 运行。
+网关运行在 `wangergou` 用户下，Ollama 以 `ollama` 用户运行，ComfyUI 与 Strata 以 `wangergou` 运行。
 本文是后端实现时要调用的全部外部指令，标注了实测结论。
 
 ## 0. 前置改造（尚未执行）
@@ -33,6 +33,11 @@
 | 13 | Shell 释放 | `sh -c "<command>"`，带超时与 cwd | 释放时 | 需要免密 sudo（systemctl） |
 | 14 | 唤醒 | 执行启动命令 + 轮询 `readyPath` 到 200 | 目标离线时 | 未实测 |
 | 15 | WebSocket 代理 | `GET /ws?clientId=...` Upgrade | 前端连入 | 101 正常；执行类事件只发给同 clientId 的连接 |
+| 16 | Strata 健康 | `GET /health` | 每 5s | 200；无需鉴权；含 `model`、`loaded`、`api_key` 等 |
+| 17 | Strata 状态 | `GET /v1/status`（Bearer API Key） | 状态采样 | 200；含 `engine`、`model`、`loaded`、`activity.in_flight`；旧版 404 时退回 `GET /status` 的 `busy`/`queued` |
+| 18 | Strata 释放 | `POST /unload?wait=<秒>`，JSON 体 + Bearer API Key | 释放时 | 200 `{"status":"unloaded"\|"not loaded"}`；仍在生成返回 409；卸载模型但 HTTP 服务保持，下一次推理自动重载 |
+| 19 | Strata 唤醒 | `strata runtime start --profile <name>` | 目标离线时 | 受管后台实例；`wake.readyPath` 用 `/health`，模型加载较慢建议 `timeoutSec` ≥ 300 |
+| 20 | Strata 鉴权 | profile/run config 的 `api_key`，或 `strata launch --show-key` | 配置 | 填到服务配置 `strata.apiKey` 或环境变量 `STRATA_API_KEY`；客户端请求仍原样透传自己的 Header |
 
 `/api/queue`、`/api/history` 等前缀别名同样可用（实测 200），后端统一用带 `/api` 的写法即可。
 
@@ -44,13 +49,14 @@ holding(ollama)  = /api/ps.models 非空
 holding(comfyui) = 全局显存 used > 基线 + 阈值，且 ollama 不持有
 working(ollama)  = 网关在途生成请求数 > 0
 working(comfyui) = /queue 的 running + pending 非空，或刚提交的 prompt_id 还没进 history
+working(strata)  = 网关在途生成请求数 > 0，或 /v1/status 的 activity.in_flight > 0（未配 API Key 时只看网关在途）
 ```
 
 - **持有 ≠ 忙碌**：Ollama 的模型会一直占显存，空闲时 `/api/ps` 也非空；ComfyUI 跑完任务模型也还在。
 - **忙碌才需要等**：`holding && !working` 直接卸；`holding && working` 才按策略等待或中断。
 - **短任务漏判**：ComfyUI 小任务 350ms 就结束，`/queue` 采样可能看不到；提交时记下 `prompt_id`，轮询 `/history/{id}` 直到出现，才算真正结束。
 
-持有归因只需区分两个服务：Ollama 用 `/api/ps` 直接判定；Ollama 为空但显存仍高，即 ComfyUI。PID 归因用于 UI 的显存分色，属于增强，不是判定依据。
+持有归因：Ollama 用 `/api/ps` 直接判定；ComfyUI 与 Strata 通过进程归因分色。PID 归因用于 UI 的显存分色，属于增强，不是判定依据。
 
 ## 3. 切换流程
 
@@ -80,8 +86,8 @@ switch_to(target):
 |---|---|
 | `services[].online` / `latencyMs` | 健康检查 |
 | `services[].vramMiB` | nvidia-smi 归因 |
-| `services[].runningTasks` | Ollama 在途计数 / ComfyUI `queue_running` |
-| `services[].pendingTasks` | ComfyUI `queue_pending`，Ollama 暂为 0 |
+| `services[].runningTasks` | Ollama 在途计数 / ComfyUI `queue_running` / Strata `activity.in_flight` 与网关在途的较大值 |
+| `services[].pendingTasks` | ComfyUI `queue_pending`；Ollama / Strata 暂为 0 |
 | `services[].queueDepth` | 网关自己的等待队列 |
 | `lease.holder` / `sourceIp` / `expiresAt` | 网关状态机 |
 | `gpus[]` | nvidia-smi + 归因 |

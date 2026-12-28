@@ -13,7 +13,7 @@
 
 双击项目根目录的 `gateway.cmd`。首次启动会创建 `backend\.venv` 并安装 Python 依赖；如果前端 `dist/index.html` 不存在且已安装 Node.js，会自动安装前端依赖并以 `VITE_API_MODE=http` 构建。窗口会保留启动结果，按任意键关闭窗口不会停止后台网关。
 
-管理界面：<http://127.0.0.1:9000>。首次生成的 dev 配置将代理绑定到 `127.0.0.1:11435/8189`，连接真实服务的 `127.0.0.1:11434/8188`，不接管原端口。
+管理界面：<http://127.0.0.1:9000>。首次生成的 dev 配置将代理绑定到 `127.0.0.1:11435/8189/18501`，连接真实服务的 `127.0.0.1:11434/8188/18500`，不接管原端口。
 
 ```powershell
 cd ~\gpu-gateway
@@ -48,13 +48,17 @@ $env:GPU_GATEWAY_PYTHON = 'C:\Python312\python.exe'
 
 ## 生产拓扑
 
-将 Ollama 和 ComfyUI 绑定到 `127.0.0.1` 的内部端口，网关对外监听原端口。
+将 Ollama、ComfyUI 和 Strata 绑定到 `127.0.0.1` 的内部端口，网关对外监听服务惯例端口。
 
 Ollama 默认监听本机 `11434`。在运行 Ollama 的用户环境中设置 `OLLAMA_HOST=127.0.0.1:21434`，退出托盘中的 Ollama 后重新打开，使环境变量生效。
 
 ComfyUI 使用 `--listen 127.0.0.1 --port 18188` 启动。
 
-生产配置默认连接 `http://127.0.0.1:21434` 和 `http://127.0.0.1:18188`。首次部署检查配置中的监听地址、端口和后端地址，避免代理指向自身。
+Strata 通过 profile 的端口监听（桌面端当前为 `18500`，Terminal 默认 `8080`）；生产配置默认连接
+`http://127.0.0.1:18500`，网关对外监听 `8080`。启用 API Key 时在服务配置页填入 Strata API Key
+（或设置环境变量 `STRATA_API_KEY`），网关需要它读取 `/v1/status` 并调用 `/unload`。
+
+生产配置默认连接 `http://127.0.0.1:21434`、`http://127.0.0.1:18188` 和 `http://127.0.0.1:18500`。首次部署检查配置中的监听地址、端口和后端地址，避免代理指向自身。
 
 ## 登录自启（任务计划程序）
 
@@ -86,11 +90,17 @@ ComfyUI 示例（将 `python` 换成 ComfyUI 自己环境的解释器路径）�
 powershell -NoProfile -Command "Start-Process python -ArgumentList 'main.py','--listen','127.0.0.1','--port','18188' -WorkingDirectory 'C:\ComfyUI' -WindowStyle Hidden"
 ```
 
+Strata 示例（Terminal/桌面端安装路径，`app-1` 换成实际保存的 profile ID）：
+
+```text
+"%LOCALAPPDATA%\Programs\Strata\control\bin\strata.cmd" runtime start --profile app-1
+```
+
 启动命令需要后台运行并立即返回。网关服务的 `wake.env` 可以设置该进程继承的环境变量，包括 `OLLAMA_HOST`。
 
 ## 停止服务
 
-优先使用 Ollama / ComfyUI 的 API 释放模式。使用 Shell 停止模式时，仅结束目标服务的具体 PID：
+优先使用 Ollama / ComfyUI / Strata 的 API 释放模式（Strata 内置释放为 `POST /unload`）。使用 Shell 停止模式时，仅结束目标服务的具体 PID：
 
 ```text
 taskkill /PID <目标服务PID> /T /F

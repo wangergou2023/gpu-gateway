@@ -1,4 +1,4 @@
-"""与 Ollama / ComfyUI 交互的客户端。"""
+"""与 Ollama / ComfyUI / Strata 交互的客户端。"""
 
 from __future__ import annotations
 
@@ -35,15 +35,25 @@ class BackendClient:
         self.session = session
 
     # ---------------------------------------------------------------- generic
-    async def get(self, url: str, timeout: float = 5.0) -> tuple[int, bytes, float]:
+    async def get(
+        self, url: str, timeout: float = 5.0, headers: dict[str, str] | None = None
+    ) -> tuple[int, bytes, float]:
         t0 = time.perf_counter()
-        async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+        async with self.session.get(
+            url, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)
+        ) as response:
             body = await response.read()
             return response.status, body, (time.perf_counter() - t0) * 1000
 
-    async def post(self, url: str, payload: dict[str, Any], timeout: float = 30.0) -> tuple[int, Any]:
+    async def post(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        timeout: float = 30.0,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, Any]:
         async with self.session.post(
-            url, json=payload, timeout=aiohttp.ClientTimeout(total=timeout)
+            url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)
         ) as response:
             raw = await response.read()
             try:
@@ -106,6 +116,92 @@ class BackendClient:
 
     async def clear_comfy(self, service: dict[str, Any]) -> None:
         await self.post(self._url(service, "/queue"), {"clear": True}, timeout=10.0)
+
+    # ---------------------------------------------------------------- strata
+    @staticmethod
+    def _strata_headers(service: dict[str, Any]) -> dict[str, str]:
+        """Strata 管理接口（/v1/status、/unload）的鉴权头。
+
+        优先用服务配置里的 strata.apiKey，留空则回退到环境变量 STRATA_API_KEY；
+        两者都没有时仍尝试无鉴权访问（Strata 未启用 API Key 时可用）。
+        """
+        section = service.get("strata")
+        if not isinstance(section, dict):
+            section = {}
+        key = str(section.get("apiKey") or os.environ.get("STRATA_API_KEY") or "").strip()
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    async def strata_status(self, service: dict[str, Any]) -> dict[str, Any]:
+        """读取 Strata 运行状态：模型是否已加载、在途请求数、引擎版本。"""
+        headers = self._strata_headers(service)
+        status, body, _ = await self.get(
+            self._url(service, "/v1/status"), timeout=3.0, headers=headers
+        )
+        if status in (401, 403):
+            raise BackendError(f"Strata 状态接口返回 {status}，请检查 API Key")
+        if status == 404:
+            return await self._strata_legacy_status(service, headers)
+        if status != 200:
+            raise BackendError(f"/v1/status -> {status}")
+        data = json.loads(body)
+        activity = data.get("activity") or {}
+        try:
+            in_flight = max(0, int(activity.get("in_flight") or 0))
+        except (TypeError, ValueError):
+            in_flight = 0
+        return {
+            "loaded": data.get("loaded"),
+            "model": data.get("model"),
+            "engine": data.get("engine"),
+            "inFlight": in_flight,
+            "pending": 0,
+        }
+
+    async def _strata_legacy_status(
+        self, service: dict[str, Any], headers: dict[str, str]
+    ) -> dict[str, Any]:
+        """旧版 Strata 没有 /v1/status 时退回 /status 的 busy/queued。"""
+        status, body, _ = await self.get(
+            self._url(service, "/status"), timeout=3.0, headers=headers
+        )
+        if status in (401, 403):
+            raise BackendError(f"Strata 状态接口返回 {status}，请检查 API Key")
+        if status != 200:
+            raise BackendError(f"/status -> {status}")
+        data = json.loads(body)
+        try:
+            queued = max(0, int(data.get("queued") or 0))
+        except (TypeError, ValueError):
+            queued = 0
+        busy = bool(data.get("busy"))
+        return {
+            "loaded": None,
+            "model": None,
+            "engine": None,
+            "inFlight": (1 if busy else 0) + queued,
+            "pending": queued,
+        }
+
+    async def unload_strata(self, service: dict[str, Any], wait_s: float = 0.0) -> str:
+        """调用 POST /unload 卸载模型并归还显存；wait_s 让服务器等待在途请求结束。"""
+        path = "/unload"
+        if wait_s and wait_s > 0:
+            path += f"?wait={wait_s:g}"
+        status, body = await self.post(
+            self._url(service, path),
+            {},
+            timeout=max(15.0, wait_s + 10.0),
+            headers=self._strata_headers(service),
+        )
+        if status in (401, 403):
+            raise BackendError(f"/unload -> {status}，请检查 Strata API Key")
+        if status == 409:
+            raise BackendError("Strata 仍在生成或排队，无法卸载")
+        if status != 200:
+            raise BackendError(f"/unload -> {status}")
+        if isinstance(body, dict):
+            return str(body.get("status") or "ok")
+        return "ok"
 
     async def release_http(self, service: dict[str, Any]) -> None:
         config = service["release"].get("http") or {}

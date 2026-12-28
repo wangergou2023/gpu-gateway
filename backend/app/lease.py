@@ -141,6 +141,40 @@ class LeaseManager:
             self.rt.log("ERROR", "gateway", f"{sid} 不可达，无法授予租约")
             return False
         if not await self.rt.vram_ready():
+            known = set(self.rt.service_ids())
+            usage = self.rt.vram_by_service()
+            target_mib = int(usage.get(sid, 0))
+            others = {
+                other: amount
+                for other, amount in usage.items()
+                if other in known and other != sid and amount > 0
+            }
+            others_total = sum(others.values())
+            # 目标服务自己已经持有显存（例如桌面端提前加载了 Strata/ComfyUI
+            # 模型，或网关重启后租约为空）：直接授予即可，不需要先清空显存。
+            if target_mib > 0 and target_mib >= others_total:
+                self.rt.log("INFO", sid, f"显存已由 {sid} 持有，直接授予租约")
+                return True
+            # 没有租约持有者但其他托管服务还占着显存：自动释放它再授予目标。
+            for other, amount in sorted(others.items(), key=lambda item: -item[1]):
+                self.rt.log(
+                    "INFO", "gateway", f"检测到无租约显存占用 · 释放 {other} · {amount} MiB"
+                )
+                force = self.rt.on_busy_policy(other) == "force"
+                result = await self.rt.release_service(other, force=force)
+                if not result.get("ok"):
+                    self.rt.log("ERROR", "gateway", f"释放 {other} 失败，无法授予 {sid}")
+                    return False
+            if await self.rt.vram_ready():
+                return True
+            usage = self.rt.vram_by_service()
+            target_mib = int(usage.get(sid, 0))
+            others_total = sum(
+                amount for other, amount in usage.items() if other in known and other != sid
+            )
+            if target_mib > 0 and target_mib >= others_total:
+                self.rt.log("INFO", sid, f"显存已由 {sid} 持有，直接授予租约")
+                return True
             self.rt.log("ERROR", "gateway", "显存仍高于阈值，暂不授予租约")
             return False
         return True

@@ -29,6 +29,8 @@ class Runtime:
         self.health: dict[str, dict[str, Any]] = {}
         self.models: dict[str, list[dict[str, Any]]] = {}
         self.queues: dict[str, dict[str, int]] = {}
+        self.strata: dict[str, dict[str, Any]] = {}
+        self._strata_warned: set[str] = set()
         self.started_at = time.time()
         self.on_config_applied = None
         self._poll_task: asyncio.Task | None = None
@@ -49,6 +51,13 @@ class Runtime:
             self.health[sid] = {"online": False, "latencyMs": 0, "at": 0.0, "version": None}
             self.models[sid] = []
             self.queues[sid] = {"running": 0, "pending": 0}
+            self.strata[sid] = {
+                "loaded": None,
+                "model": None,
+                "engine": None,
+                "inFlight": 0,
+                "pending": 0,
+            }
 
         await self.refresh(force_health=True)
         await self.lease.start()
@@ -119,6 +128,30 @@ class Runtime:
                     self.queues[sid] = await self.client.comfy_queue(service)
                 except Exception:  # noqa: BLE001
                     self.queues[sid] = {"running": 0, "pending": 0}
+            elif service["adapter"] == "strata":
+                try:
+                    info = await self.client.strata_status(service)
+                    self.strata[sid] = info
+                    self._strata_warned.discard(sid)
+                    parts = [str(p) for p in (info.get("engine"), info.get("model")) if p]
+                    if parts:
+                        health["version"] = " · ".join(parts)
+                except Exception as exc:  # noqa: BLE001
+                    self.strata[sid] = {
+                        "loaded": None,
+                        "model": None,
+                        "engine": None,
+                        "inFlight": 0,
+                        "pending": 0,
+                        "error": str(exc),
+                    }
+                    if sid not in self._strata_warned:
+                        self.log(
+                            "WARN",
+                            sid,
+                            f"无法读取 Strata 状态，忙碌判定回退到网关在途请求: {exc}",
+                        )
+                        self._strata_warned.add(sid)
 
     @staticmethod
     def _parse_version(service: dict[str, Any], body: bytes) -> str | None:
@@ -130,6 +163,8 @@ class Runtime:
             return data.get("version")
         if service["adapter"] == "comfyui":
             return (data.get("system") or {}).get("comfyui_version")
+        if service["adapter"] == "strata":
+            return data.get("model")
         return None
 
     async def _safe_sample(self) -> list[dict]:
@@ -166,9 +201,13 @@ class Runtime:
         if time.monotonic() < self.busy_until.get(sid, 0.0):
             return True
         service = self.store.service(sid)
-        if service and service["adapter"] == "comfyui":
-            queue = self.queues.get(sid) or {}
-            return (queue.get("running", 0) + queue.get("pending", 0)) > 0
+        if service:
+            if service["adapter"] == "comfyui":
+                queue = self.queues.get(sid) or {}
+                return (queue.get("running", 0) + queue.get("pending", 0)) > 0
+            if service["adapter"] == "strata":
+                info = self.strata.get(sid) or {}
+                return int(info.get("inFlight", 0) or 0) > 0
         return False
 
     def note_activity(self, sid: str, seconds: float = 2.0) -> None:
@@ -183,6 +222,22 @@ class Runtime:
         if not sid:
             return float(self.store.data["lease"]["idleReleaseSec"])
         return self.store.idle_seconds(sid)
+
+    def service_ids(self) -> list[str]:
+        return [service["id"] for service in self.store.data["services"]]
+
+    def vram_by_service(self) -> dict[str, int]:
+        """当前显存按服务归因的总和（MiB）。"""
+        totals: dict[str, int] = {}
+        for gpu in self.gpus:
+            for sid, amount in (gpu.get("byService") or {}).items():
+                try:
+                    value = int(amount or 0)
+                except (TypeError, ValueError):
+                    continue
+                if value > 0:
+                    totals[sid] = totals.get(sid, 0) + value
+        return totals
 
     async def vram_ready(self, need: int = 2) -> bool:
         threshold = int(self.store.data["gpu"]["freeBelowMiB"])
@@ -282,6 +337,10 @@ class Runtime:
                 if service["adapter"] == "ollama":
                     count = await self.client.unload_ollama(service)
                     self.log("INFO", sid, f"已卸载 {count} 个模型")
+                elif service["adapter"] == "strata":
+                    wait_s = min(5.0, max(1.0, float(service["release"]["timeoutSec"])))
+                    result = await self.client.unload_strata(service, wait_s=wait_s)
+                    self.log("INFO", sid, f"已调用 /unload（{result}）")
                 else:
                     await self.client.free_comfy(service)
                     self.log("INFO", sid, "已调用 /free 卸载模型")
@@ -321,6 +380,11 @@ class Runtime:
             if service.get("adapter") == "comfyui":
                 try:
                     self.queues[sid] = await self.client.comfy_queue(service)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif service.get("adapter") == "strata":
+                try:
+                    self.strata[sid] = await self.client.strata_status(service)
                 except Exception:  # noqa: BLE001
                     pass
             if not self.is_busy(sid):
@@ -364,10 +428,19 @@ class Runtime:
         if not service:
             return {"ok": False, "latencyMs": 0, "error": "unknown service"}
         ok, latency, body = await self.client.health(service)
+        version = self._parse_version(service, body)
+        if ok and service["adapter"] == "strata":
+            try:
+                info = await self.client.strata_status(service)
+                parts = [str(p) for p in (info.get("engine"), info.get("model")) if p]
+                if parts:
+                    version = " · ".join(parts)
+            except Exception:  # noqa: BLE001
+                pass
         return {
             "ok": ok,
             "latencyMs": max(1, latency),
-            "version": self._parse_version(service, body),
+            "version": version,
         }
 
     def preview_release(self, sid: str) -> list[dict[str, str]]:
@@ -378,7 +451,11 @@ class Runtime:
         release = service["release"]
 
         if release.get("onBusy", "wait") == "wait":
-            subject = "在途生成请求" if service["adapter"] == "ollama" else "运行或排队中的任务"
+            subject = (
+                "在途生成请求"
+                if service["adapter"] in ("ollama", "strata")
+                else "运行或排队中的任务"
+            )
             steps.append(
                 {
                     "text": f"若仍有{subject}，等待其结束"
@@ -397,6 +474,9 @@ class Runtime:
                 steps.append(
                     {"text": "逐个卸载，keep_alive 置 0", "code": 'POST /api/generate {"keep_alive":0}'}
                 )
+            elif service["adapter"] == "strata":
+                steps.append({"text": "读取 Strata 运行状态", "code": "GET /v1/status"})
+                steps.append({"text": "卸载模型并释放显存", "code": "POST /unload"})
             else:
                 steps.append({"text": "确认队列没有运行中任务", "code": "GET /queue"})
                 steps.append(
@@ -471,6 +551,12 @@ class Runtime:
             if service["adapter"] == "ollama":
                 running = self.lease.inflight.get(sid, 0)
                 pending = 0
+            elif service["adapter"] == "strata":
+                info = self.strata.get(sid) or {}
+                running = max(
+                    self.lease.inflight.get(sid, 0), int(info.get("inFlight", 0) or 0)
+                )
+                pending = int(info.get("pending", 0) or 0)
             else:
                 running = queue.get("running", 0)
                 pending = queue.get("pending", 0)

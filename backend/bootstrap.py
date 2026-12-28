@@ -21,6 +21,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+# dev 配置：真实服务端口 -> 网关代理端口，不接管真实服务端口
+DEV_ENDPOINTS = {
+    "ollama": ("http://127.0.0.1:11434", 11435),
+    "comfyui": ("http://127.0.0.1:8188", 8189),
+    "strata": ("http://127.0.0.1:18500", 18501),
+}
+
 
 # ---------------------------------------------------------------- deps
 def _requirement_class():
@@ -162,14 +169,11 @@ def cmd_dev_config(path: str) -> int:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     cfg["ui"] = {"host": "127.0.0.1", "port": 9000, "authToken": ""}
     for service in cfg["services"]:
-        service["listen"] = {
-            "host": "127.0.0.1",
-            "port": 11435 if service["id"] == "ollama" else 8189,
-        }
-        service["backend"] = (
-            "http://127.0.0.1:11434" if service["id"] == "ollama"
-            else "http://127.0.0.1:8188"
+        backend, port = DEV_ENDPOINTS.get(
+            service["id"], (service["backend"], service["listen"]["port"])
         )
+        service["listen"] = {"host": "127.0.0.1", "port": port}
+        service["backend"] = backend
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -81,13 +81,64 @@ function Get-PythonVersion([string]$exe) {
     finally { $ErrorActionPreference = $previousPreference }
 }
 
+function Resolve-PythonPath([string]$exe) {
+    # py / WindowsApps 别名可能只是转发器，解析到真正的 python.exe，避免 venv 创建失败
+    $previousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $out = & $exe -c "import sys;print(sys.executable)" 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $path = (($out | Select-Object -First 1) -as [string])
+        if (-not $path) { return $null }
+        $path = $path.Trim()
+        if ($path -and (Test-Path -LiteralPath $path)) { return $path }
+        return $null
+    } catch { return $null }
+    finally { $ErrorActionPreference = $previousPreference }
+}
+
 function Find-BasePython {
+    $candidates = New-Object System.Collections.Generic.List[string]
+
+    # 1. PATH 里所有 python / python3 / py（Get-Command 默认只返回第一个，
+    #    Windows 上常先命中 WindowsApps 的商店别名，真正的 Python 排在后面）
     foreach ($name in 'py','python3','python') {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if (-not $cmd) { continue }
-        if ($cmd.Source -like '*\WindowsApps\*') { continue }
-        $ver = Get-PythonVersion $cmd.Source
-        if ($ver -and $ver -ge 309) { return $cmd.Source }
+        foreach ($cmd in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
+            if ($cmd -and $cmd.Source) { $candidates.Add($cmd.Source) }
+        }
+    }
+
+    # 2. 常见安装位置（Python Manager / 官方安装包 / 系统根目录）
+    $patterns = @()
+    if ($env:LOCALAPPDATA) {
+        $patterns += Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'
+        $patterns += Join-Path $env:LOCALAPPDATA 'Python\pythoncore-*\python.exe'
+        $patterns += Join-Path $env:LOCALAPPDATA 'Programs\Python\Python*\python.exe'
+    }
+    if ($env:ProgramFiles) {
+        $patterns += Join-Path $env:ProgramFiles 'Python*\python.exe'
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $patterns += Join-Path ${env:ProgramFiles(x86)} 'Python*\python.exe'
+    }
+    $patterns += 'C:\Python3*\python.exe'
+    foreach ($pattern in $patterns) {
+        foreach ($file in @(Get-Item -Path $pattern -ErrorAction SilentlyContinue)) {
+            if ($file -and $file.FullName) { $candidates.Add($file.FullName) }
+        }
+    }
+
+    $seen = @{}
+    foreach ($candidate in $candidates) {
+        if (-not $candidate) { continue }
+        $key = $candidate.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $ver = Get-PythonVersion $candidate
+        if (-not $ver -or $ver -lt 309) { continue }
+        $resolved = Resolve-PythonPath $candidate
+        if ($resolved) { return $resolved }
+        return $candidate
     }
     return $null
 }

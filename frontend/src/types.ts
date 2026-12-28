@@ -2,7 +2,7 @@ export type LogLevel = 'INFO' | 'WARN' | 'ERROR'
 export type ReleaseMode = 'builtin' | 'http' | 'shell'
 export type VerifyMode = 'vram' | 'none'
 export type ServiceState = 'holding' | 'queued' | 'idle' | 'offline'
-export type AdapterKind = 'ollama' | 'comfyui' | 'generic'
+export type AdapterKind = 'ollama' | 'comfyui' | 'strata' | 'generic'
 
 export interface ListenConfig {
   host: string
@@ -64,6 +64,11 @@ export interface ServiceLeaseConfig {
   priority: 'normal' | 'high'
 }
 
+export interface StrataConfig {
+  /** Strata 的 API Key；留空时后端会回退读取环境变量 STRATA_API_KEY */
+  apiKey: string
+}
+
 export interface ServiceConfig {
   id: string
   name: string
@@ -76,6 +81,8 @@ export interface ServiceConfig {
   release: ReleaseConfig
   wake: WakeConfig
   lease: ServiceLeaseConfig
+  /** 仅 adapter === 'strata' 时使用 */
+  strata?: StrataConfig
 }
 
 export interface UiConfig {
@@ -127,9 +134,9 @@ export interface ServiceRuntime {
   latencyMs: number
   state: ServiceState
   vramMiB: number
-  /** Ollama: 在途生成请求；ComfyUI: queue_running */
+  /** Ollama: 在途生成请求；ComfyUI: queue_running；Strata: 在途请求 */
   runningTasks: number
-  /** ComfyUI: queue_pending；Ollama 暂不支持 */
+  /** ComfyUI: queue_pending；Strata 暂为 0 */
   pendingTasks: number
   /** 该服务在网关等待队列里的请求数 */
   queueDepth: number

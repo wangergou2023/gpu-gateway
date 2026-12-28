@@ -88,11 +88,20 @@ from app.config import DEFAULT_CONFIG
 
 cfg = json.loads(json.dumps(DEFAULT_CONFIG))
 cfg["ui"] = {"host": "0.0.0.0", "port": 9000, "authToken": ""}
+endpoints = {
+    "ollama": ("http://127.0.0.1:11434", 11435),
+    "comfyui": ("http://127.0.0.1:8188", 8189),
+    "strata": ("http://127.0.0.1:18500", 18501),
+}
 for service in cfg["services"]:
+    backend, port = endpoints.get(
+        service["id"], (service["backend"], service["listen"]["port"])
+    )
     service["listen"] = {
         "host": "127.0.0.1",
-        "port": 11435 if service["id"] == "ollama" else 8189,
+        "port": port,
     }
+    service["backend"] = backend
 with open(sys.argv[1], "w", encoding="utf-8") as handle:
     handle.write(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
 PY
