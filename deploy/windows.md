@@ -1,5 +1,21 @@
 # GPU Gateway — Windows 部署指南
 
+## 普通用户：安装桌面版（推荐）
+
+如果只是自己在这台电脑上使用，直接运行构建好的 `GPU-Gateway-Setup-0.1.0.exe` 安装即可：
+
+- 默认安装到 `%LOCALAPPDATA%\Programs\GPU Gateway`，无需管理员权限；
+- 自动创建桌面快捷方式和开始菜单入口，安装向导最后一页可勾选“运行 GPU Gateway”；
+- 双击桌面快捷方式打开原生窗口，关闭窗口即停止网关并退出，不占用端口；
+- 配置保存在 `%APPDATA%\gpu-gateway\config.json`，日志在 `%LOCALAPPDATA%\gpu-gateway\desktop.log`；
+- 卸载在 Windows“设置 → 应用”中完成，用户配置默认保留。
+
+首次启动监听 `0.0.0.0` 时 Windows 防火墙会询问是否允许访问；局域网其他设备需要访问 `11435/8189` 代理端口时请勾选允许，仅本机使用可以拒绝（或把配置中的监听地址改为 `127.0.0.1`）。
+
+桌面版的构建方法、产物位置、降级行为和常见问题见 [../packaging/README.md](../packaging/README.md)。下面内容是面向开发者的源码运行和长期后台服务部署方式。
+
+---
+
 ## 前提条件
 
 | 项目 | 要求 |

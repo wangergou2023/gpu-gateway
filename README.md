@@ -14,6 +14,7 @@ frontend/    前端（Vue 3 + TS + Vite）
 deploy/      部署示例（systemd、Windows 任务计划程序指南）
 tools/       场景验证脚本（模拟后端的指令流程）
 docs/        指令实测记录与后端指令清单
+packaging/   Windows 桌面安装包构建（PyInstaller + Inno Setup）
 mockup/      最早的静态设计原型，仅作参考
 ```
 
@@ -26,6 +27,7 @@ mockup/      最早的静态设计原型，仅作参考
 - [x] 后端 MVP：租约调度、双端口反代（含 WebSocket）、释放与显存确认
 - [x] Windows 跨平台支持（进程归因、配置路径、启停脚本）
 - [x] 新增 Strata 适配器（`/health`、`/v1/status`、`POST /unload`，支持 API Key）
+- [x] Windows 桌面安装包：桌面快捷方式、原生窗口、关闭即停止网关
 - [ ] 部署：systemd、后端绑定 127.0.0.1、端口接管
 - [ ] 增强：UI Token、唤醒实测、prompt_id 精确跟踪
 
@@ -72,8 +74,6 @@ cd ~\gpu-gateway
 
 也可直接双击 `gateway.cmd`：窗口会保留输出，前端未构建且已安装 Node.js 时自动安装依赖并构建。首次启动自动创建 Python venv；缺少依赖会给出安装方法。`gateway.cmd check` 可单独检查环境，`gateway.cmd start -Build` 可强制重新构建。
 
-详细步骤与服务配置示例见 [deploy/windows.md](deploy/windows.md)。
-
 ```powershell
 .\gateway.ps1 status
 .\gateway.ps1 logs
@@ -81,6 +81,22 @@ cd ~\gpu-gateway
 .\gateway.ps1 restart
 .\gateway.ps1 start -prod    # 生产配置（%APPDATA%\gpu-gateway\config.json）
 ```
+
+详细步骤与服务配置示例见 [deploy/windows.md](deploy/windows.md)。
+
+### Windows 桌面安装包（双击快捷方式使用）
+
+不需要用户自己安装 Python / Node.js：打包后生成一个 exe 安装包，安装完成会在桌面创建 **GPU Gateway** 快捷方式。双击打开原生窗口，关闭窗口即停止网关并退出应用。
+
+```powershell
+# 在项目根目录构建（需要 64 位 Python 3.10+、Node.js 18+）
+.\packaging\build_installer.cmd
+
+# 产物
+dist\installer\GPU-Gateway-Setup-0.1.0.exe
+```
+
+安装包默认当前用户安装（无需管理员权限），包含程序本体、前端静态资源与 WebView2 引导程序；首次运行会把内置的 dev 配置复制到 `%APPDATA%\gpu-gateway\config.json`（Ollama/ComfyUI 代理端口 `11435/8189`，真实服务仍在 `11434/8188`）。关闭窗口会停止管理界面、反向代理和后台轮询，不占用端口；再次双击快捷方式即可重新打开。详细说明见 [packaging/README.md](packaging/README.md)。
 
 ### 纯前端开发（mock 数据）
 

@@ -1,0 +1,33 @@
+# UTF-8
+# 由 packaging\build_installer.ps1 按 frontend\package.json 版本自动生成。
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(0, 1, 0, 0),
+    prodvers=(0, 1, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '080404b0',
+          [
+            StringStruct('CompanyName', 'GPU Gateway'),
+            StringStruct('FileDescription', 'GPU Gateway 桌面应用'),
+            StringStruct('FileVersion', '0.1.0'),
+            StringStruct('InternalName', 'GPUGateway'),
+            StringStruct('OriginalFilename', 'GPUGateway.exe'),
+            StringStruct('ProductName', 'GPU Gateway'),
+            StringStruct('ProductVersion', '0.1.0')
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [2052, 1200])])
+  ]
+)

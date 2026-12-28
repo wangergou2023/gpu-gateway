@@ -96,28 +96,38 @@ class Runtime:
         self.gpus = await self._safe_sample()
         self.system = await self._safe_system()
 
-        for service in cfg["services"]:
-            sid = service["id"]
-            health = self.health.setdefault(
-                sid, {"online": False, "latencyMs": 0, "at": 0.0, "version": None}
-            )
-            now = time.time()
-            if force_health or now - health["at"] >= float(service["health"]["intervalSec"]):
-                ok, latency, body = await self.client.health(service)
-                was_online = health["online"]
-                health.update(
-                    online=ok,
-                    latencyMs=max(1, latency),
-                    at=now,
-                    version=self._parse_version(service, body),
-                )
-                if ok != was_online:
-                    self.log(
-                        "INFO" if ok else "ERROR",
-                        sid,
-                        "服务在线" if ok else "健康检查失败，标记离线",
-                    )
+        # 各服务的健康检查、模型/队列查询互不依赖，并发执行，避免离线服务串行等待
+        await asyncio.gather(
+            *(self._refresh_service(service, force_health) for service in cfg["services"])
+        )
 
+    async def _refresh_service(self, service: dict[str, Any], force_health: bool) -> None:
+        assert self.client is not None
+        sid = service["id"]
+        health = self.health.setdefault(
+            sid, {"online": False, "latencyMs": 0, "at": 0.0, "version": None}
+        )
+        now = time.time()
+
+        async def refresh_health() -> None:
+            if not force_health and now - health["at"] < float(service["health"]["intervalSec"]):
+                return
+            ok, latency, body = await self.client.health(service)
+            was_online = health["online"]
+            health.update(
+                online=ok,
+                latencyMs=max(1, latency),
+                at=now,
+                version=self._parse_version(service, body),
+            )
+            if ok != was_online:
+                self.log(
+                    "INFO" if ok else "ERROR",
+                    sid,
+                    "服务在线" if ok else "健康检查失败，标记离线",
+                )
+
+        async def refresh_data() -> None:
             if service["adapter"] == "ollama":
                 try:
                     self.models[sid] = await self.client.ollama_ps(service)
@@ -152,6 +162,8 @@ class Runtime:
                             f"无法读取 Strata 状态，忙碌判定回退到网关在途请求: {exc}",
                         )
                         self._strata_warned.add(sid)
+
+        await asyncio.gather(refresh_health(), refresh_data())
 
     @staticmethod
     def _parse_version(service: dict[str, Any], body: bytes) -> str | None:

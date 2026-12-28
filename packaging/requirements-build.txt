@@ -1,0 +1,4 @@
+# 仅用于构建 Windows 安装包（packaging/build_installer.ps1）
+pyinstaller==6.22.3
+pywebview==6.2.1
+pillow>=11
